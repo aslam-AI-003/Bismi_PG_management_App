@@ -81,6 +81,7 @@ npm start
    - `JWT_SECRET` = long random string
    - `NODE_ENV` = `production`
    - `FRONTEND_URL` = your frontend URL (comma separate if more than one)
+   - `CRON_SECRET` = long random string (Vercel Cron sends it automatically; needed for the daily job)
 4. Deploy, then open `<backend-url>/api/health`.
 
 ### Frontend → Vercel
@@ -178,3 +179,9 @@ Tenant pays by UPI → uploads the screenshot in the app → bill shows **Under 
 6. In Supabase, revoke the old legacy JWT key (it was committed to git earlier).
 
 Note: Vercel limits a request body to 4.5MB. The app shrinks photos before upload; the server accepts up to 4MB.
+
+### Auto rent & reminders (v3.2)
+- Run `backend/migrations/004_reminders_and_settings.sql`.
+- A Vercel Cron job (`/api/cron/daily`, 9:00 AM IST) creates this month's rent bills for all active tenants. Due day, bill day and reminder lead time are rows in the `settings` table (`due_day`=10, `rent_generate_day`=1, `reminder_days_before`=3).
+- **Payments → Reminders to send**: lists tenants due in 3 days, due today, or overdue (every 2 days). Tap **Send** to open WhatsApp with the message ready. Tenants who already uploaded a screenshot are skipped.
+- Vercel Hobby plan allows one cron run per day, which is all this needs.

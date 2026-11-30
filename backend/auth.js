@@ -78,8 +78,18 @@ const TENANT_ROUTES = [
 
 const matches = (list, method, path) => list.some(([m, re]) => m === method && re.test(path));
 
+// Vercel Cron sends "Authorization: Bearer <CRON_SECRET>". Only /cron/* accepts it.
+function isCronRequest(req) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !/^\/cron\//.test(req.path)) return false;
+  const given = Buffer.from(req.headers.authorization || '');
+  const expected = Buffer.from(`Bearer ${secret}`);
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
 function authGate(req, res, next) {
   if (matches(PUBLIC_ROUTES, req.method, req.path)) return next();
+  if (isCronRequest(req)) { req.user = { role: 'cron' }; return next(); }
 
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;

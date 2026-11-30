@@ -7,6 +7,7 @@ const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const auth = require('./auth');
 const { signFields, saveFile } = require('./storage');
+const rem = require('./reminders');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -452,7 +453,7 @@ app.delete('/api/payments/:id', asyncHandler(async (req, res) => {
 }));
 
 // ---------- Payment proof (tenant uploads UPI screenshot, admin marks Paid / Unpaid) ----------
-const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const MONTH_NAMES = rem.MONTH_NAMES;
 
 // Tenant: attach a screenshot to a bill. With no payment_id, uses this month's unpaid bill, or creates one.
 app.post('/api/payments/proof', upload.single('proof'), asyncHandler(async (req, res) => {
@@ -462,9 +463,7 @@ app.post('/api/payments/proof', upload.single('proof'), asyncHandler(async (req,
   const { data: customer } = await supabase.from('customers').select('id, monthly_rent').eq('id', req.user.id).maybeSingle();
   if (!customer) return res.status(404).json({ error: 'Tenant not found' });
 
-  const now = new Date();
-  const month = MONTH_NAMES[now.getMonth()];
-  const year = now.getFullYear();
+  const { month, year } = rem.istToday();
 
   let payment = null;
   if (req.body.payment_id) {
@@ -512,45 +511,51 @@ app.post('/api/payments/:id/review', asyncHandler(async (req, res) => {
   res.json({ message: action === 'paid' ? 'Marked as Paid' : 'Marked as Unpaid' });
 }));
 
-// Generate monthly rent for all active customers
+async function loadSettings() {
+  const { data } = await supabase.from('settings').select('key, value');
+  const settings = {};
+  (data || []).forEach(r => { settings[r.key] = r.value; });
+  return settings;
+}
+
+// Create a Pending rent bill for every active tenant that has none for this month. Safe to run repeatedly.
+async function generateRent(month, year) {
+  const monthIndex = MONTH_NAMES.indexOf(month);
+  if (monthIndex < 0) throw Object.assign(new Error('Invalid month'), { status: 400 });
+  const cfg = rem.readConfig(await loadSettings());
+  const due_date = rem.dueDateFor(year, monthIndex, cfg.dueDay);
+
+  const { data: activeCustomers } = await supabase.from('customers').select('id, monthly_rent').eq('status', 'Active').gt('monthly_rent', 0);
+  const { data: existing } = await supabase.from('payments').select('customer_id').eq('month', month).eq('year', year).eq('payment_type', 'Rent');
+  const haveBill = new Set((existing || []).map(p => p.customer_id));
+
+  const rows = (activeCustomers || []).filter(c => !haveBill.has(c.id)).map(c => ({
+    customer_id: c.id, amount: c.monthly_rent, payment_type: 'Rent', month, year,
+    status: 'Pending', invoice_number: `INV-${Date.now()}-${c.id}`, due_date
+  }));
+  if (rows.length > 0) {
+    const { error } = await supabase.from('payments').insert(rows);
+    if (error) throw error;
+  }
+  return rows.length;
+}
+
+// Generate monthly rent for all active customers (manual button)
 app.post('/api/payments/generate-rent', asyncHandler(async (req, res) => {
   const { month, year } = req.body;
-  
-  const { data: activeCustomers } = await supabase
-    .from('customers')
-    .select('*')
-    .eq('status', 'Active')
-    .gt('monthly_rent', 0);
-  
-  let generated = 0;
-  for (const customer of (activeCustomers || [])) {
-    // Check if already exists
-    const { data: existing } = await supabase
-      .from('payments')
-      .select('id')
-      .eq('customer_id', customer.id)
-      .eq('month', month)
-      .eq('year', year)
-      .eq('payment_type', 'Rent')
-      .limit(1);
-    
-    if (!existing || existing.length === 0) {
-      const invoice_number = 'INV-' + Date.now() + '-' + customer.id;
-      const monthNum = String(new Date(Date.parse(month + ' 1, 2000')).getMonth() + 1).padStart(2, '0');
-      await supabase.from('payments').insert({
-        customer_id: customer.id,
-        amount: customer.monthly_rent,
-        payment_type: 'Rent',
-        month, year,
-        status: 'Pending',
-        invoice_number,
-        due_date: `${year}-${monthNum}-05`
-      });
-      generated++;
-    }
-  }
-  
+  const generated = await generateRent(month, Number(year));
   res.json({ message: `Rent generated for ${generated} customers`, generated });
+}));
+
+// Vercel Cron (see vercel.json): creates this month's rent bills once the generate day has arrived.
+app.get('/api/cron/daily', asyncHandler(async (req, res) => {
+  if (req.user.role !== 'cron' && req.user.role !== 'admin') return res.status(403).json({ error: 'Not allowed' });
+  const today = rem.istToday();
+  const cfg = rem.readConfig(await loadSettings());
+  let generated = 0;
+  if (today.day >= cfg.generateDay) generated = await generateRent(today.month, today.year);
+  console.log(`⏰ Daily job ${today.iso}: generated ${generated} rent bills`);
+  res.json({ date: today.iso, generated });
 }));
 
 // ==================== ELECTRICITY ====================
@@ -1076,103 +1081,55 @@ app.get('/api/reports/monthly/:year/:month', asyncHandler(async (req, res) => {
   });
 }));
 
-// ==================== WHATSAPP AUTO-REMINDER ====================
-// This endpoint can be called by a cron service (e.g., cron-job.org) every 2 days
-// URL: https://your-backend.onrender.com/api/reminders/send-pending
-// Schedule: Every 2 days (e.g., */2 * * * * in cron)
-app.post('/api/reminders/send-pending', asyncHandler(async (req, res) => {
-  // Get all pending payments
-  const { data: pendingPayments } = await supabase
+// ==================== RENT REMINDERS (WhatsApp, admin taps Send) ====================
+// Who needs a reminder today: due in 3 days, due today, or overdue. Skips tenants who already
+// uploaded a screenshot (Under Review) and anyone reminded recently.
+app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
+  const settings = await loadSettings();
+  const cfg = rem.readConfig(settings);
+  const today = rem.istToday();
+
+  const { data: pending, error } = await supabase
     .from('payments')
-    .select('*, customers(name, phone, room_id, rooms(room_number))')
-    .eq('status', 'Pending');
+    .select('*, customers(name, phone, status, rooms(room_number))')
+    .eq('status', 'Pending')
+    .not('due_date', 'is', null);
+  if (error) throw error;
 
-  if (!pendingPayments || pendingPayments.length === 0) {
-    return res.json({ message: 'No pending payments found', sent: 0 });
-  }
-
-  const { data: settingsData } = await supabase.from('settings').select('*');
-  const settings = {};
-  (settingsData || []).forEach(s => { settings[s.key] = s.value; });
-  const upiId = settings.upi_id || '9894092449@jupiteraxis';
-  const paymentPhone = settings.payment_phone || '9894092449';
+  const hostelName = settings.hostel_name || "BISMI MEN'S PLAZA";
+  const upiId = settings.upi_id || '';
+  const paymentPhone = settings.payment_phone || '';
 
   const reminders = [];
-  
-  for (const payment of pendingPayments) {
-    const name = payment.customers?.name || 'Tenant';
-    const phone = payment.customers?.phone || '';
-    const roomNumber = payment.customers?.rooms?.room_number || '';
-    
-    if (!phone) continue;
+  for (const payment of pending || []) {
+    const c = payment.customers;
+    if (!c || c.status !== 'Active' || !c.phone) continue;
+    const result = rem.reminderStage(payment, today.iso, cfg);
+    if (!result) continue;
 
-    // Parse rent & EB from notes
-    const rentMatch = payment.notes?.match(/Rent: ₹(\d+)/);
-    const ebMatch = payment.notes?.match(/EB: ₹(\d+)/);
-    const rent = rentMatch ? rentMatch[1] : payment.amount;
-    const eb = ebMatch ? ebMatch[1] : '0';
-
-    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!\n\n- BISMI MEN'S PLAZA`;
-
-    const cleanPhone = phone.replace(/\D/g, '');
-    const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`;
-    
+    const message = rem.buildMessage({ name: c.name, payment, stage: result.stage, days: result.days, hostelName, upiId, paymentPhone });
+    const phone = auth.digitsOnly(c.phone).slice(-10);
     reminders.push({
-      name,
-      phone: cleanPhone,
-      room: roomNumber,
-      amount: payment.amount,
-      month: payment.month,
-      year: payment.year,
-      whatsapp_link: waLink,
-      message
+      payment_id: payment.id, name: c.name, phone, room: c.rooms?.room_number || '',
+      amount: payment.amount, month: payment.month, year: payment.year, due_date: payment.due_date,
+      stage: result.stage, days: result.days, reminder_count: payment.reminder_count || 0,
+      whatsapp_link: `https://wa.me/91${phone}?text=${encodeURIComponent(message)}`
     });
   }
-
-  res.json({ 
-    message: `Found ${reminders.length} pending payment reminders`,
-    sent: reminders.length,
-    reminders 
-  });
+  const order = { overdue: 0, due: 1, upcoming: 2 };
+  reminders.sort((a, b) => order[a.stage] - order[b.stage] || b.days - a.days);
+  res.json(reminders);
 }));
 
-// Get pending reminders list (for admin to manually send)
-app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
-  const { data: pendingPayments } = await supabase
-    .from('payments')
-    .select('*, customers(name, phone, room_id, rooms(room_number))')
-    .eq('status', 'Pending');
-
-  if (!pendingPayments || pendingPayments.length === 0) {
-    return res.json([]);
-  }
-
-  const reminders = pendingPayments.map(payment => {
-    const name = payment.customers?.name || 'Tenant';
-    const phone = payment.customers?.phone || '';
-    const roomNumber = payment.customers?.rooms?.room_number || '';
-    const cleanPhone = phone.replace(/\D/g, '');
-
-    const rentMatch = payment.notes?.match(/Rent: ₹(\d+)/);
-    const ebMatch = payment.notes?.match(/EB: ₹(\d+)/);
-    const rent = rentMatch ? rentMatch[1] : payment.amount;
-    const eb = ebMatch ? ebMatch[1] : '0';
-
-    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
-
-    return {
-      payment_id: payment.id,
-      name,
-      phone: cleanPhone,
-      room: roomNumber,
-      amount: payment.amount,
-      month: payment.month,
-      year: payment.year,
-      whatsapp_link: `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`
-    };
-  });
-
-  res.json(reminders);
+// Admin tapped "Send": remember it so the tenant is not reminded again too soon
+app.post('/api/payments/:id/reminded', asyncHandler(async (req, res) => {
+  const { data: p } = await supabase.from('payments').select('reminder_count').eq('id', req.params.id).maybeSingle();
+  if (!p) return res.status(404).json({ error: 'Payment not found' });
+  const { error } = await supabase.from('payments')
+    .update({ last_reminded_at: new Date().toISOString(), reminder_count: (p.reminder_count || 0) + 1 })
+    .eq('id', req.params.id);
+  if (error) throw error;
+  res.json({ message: 'Reminder recorded' });
 }));
 
 // ==================== HEALTH CHECK ====================

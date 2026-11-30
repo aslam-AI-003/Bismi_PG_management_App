@@ -4,6 +4,7 @@ import axios from 'axios';
 function Payments({ apiUrl }) {
   const [payments, setPayments] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [reminders, setReminders] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [filter, setFilter] = useState('All');
   const [form, setForm] = useState({
@@ -13,13 +14,35 @@ function Payments({ apiUrl }) {
     year: new Date().getFullYear(), status: 'Paid', notes: ''
   });
 
-  useEffect(() => { fetchPayments(); fetchCustomers(); }, []);
+  useEffect(() => { fetchPayments(); fetchCustomers(); fetchReminders(); }, []);
 
   const fetchPayments = async () => {
     try {
       const res = await axios.get(`${apiUrl}/api/payments`);
       setPayments(res.data);
     } catch (err) { console.error(err); }
+  };
+
+  const fetchReminders = async () => {
+    try {
+      const res = await axios.get(`${apiUrl}/api/reminders/pending`);
+      setReminders(res.data);
+    } catch (err) { console.error(err); }
+  };
+
+  // Open WhatsApp with the ready message, then remember it so the tenant isn't reminded again too soon
+  const sendReminder = async (r) => {
+    window.open(r.whatsapp_link, '_blank');
+    try {
+      await axios.post(`${apiUrl}/api/payments/${r.payment_id}/reminded`);
+      fetchReminders();
+    } catch (err) { console.error(err); }
+  };
+
+  const stageLabel = (r) => {
+    if (r.stage === 'overdue') return `🔴 ${r.days} days overdue`;
+    if (r.stage === 'due') return '⚠️ Due today';
+    return `⏰ Due in ${Math.abs(r.days)} days`;
   };
 
   const fetchCustomers = async () => {
@@ -91,6 +114,7 @@ function Payments({ apiUrl }) {
     
     const cleanPhone = payment.customer_phone?.replace(/\D/g, '') || '';
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
+    axios.post(`${apiUrl}/api/payments/${payment.id}/reminded`).then(fetchReminders).catch(() => {});
   };
 
   const generateMonthlyRent = async () => {
@@ -103,26 +127,6 @@ function Payments({ apiUrl }) {
         fetchPayments();
       } catch (err) { alert('Error generating rent'); }
     }
-  };
-
-  const sendAllReminders = async () => {
-    try {
-      const res = await axios.get(`${apiUrl}/api/reminders/pending`);
-      const reminders = res.data;
-      if (!reminders || reminders.length === 0) {
-        alert('No pending payments to remind!');
-        return;
-      }
-      if (window.confirm(`Send WhatsApp reminders to ${reminders.length} tenants with pending payments?`)) {
-        // Open WhatsApp links one by one (with small delay)
-        for (let i = 0; i < reminders.length; i++) {
-          setTimeout(() => {
-            window.open(reminders[i].whatsapp_link, '_blank');
-          }, i * 1500); // 1.5 second gap between each
-        }
-        alert(`Opening ${reminders.length} WhatsApp reminders. Send each one manually.`);
-      }
-    } catch (err) { alert('Error fetching reminders'); }
   };
 
   const filteredPayments = payments.filter(p => {
@@ -163,11 +167,6 @@ function Payments({ apiUrl }) {
         <button className="btn btn-secondary" onClick={generateMonthlyRent}>
           🔄 Generate Monthly Rent
         </button>
-        {totalPending > 0 && (
-          <button className="btn btn-whatsapp-all" onClick={sendAllReminders} style={{background: '#25D366', color: 'white', border: 'none', padding: '8px 16px', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold'}}>
-            📱 Send All Reminders ({payments.filter(p => p.status === 'Pending').length})
-          </button>
-        )}
       </div>
 
       {showForm && (
@@ -263,6 +262,24 @@ function Payments({ apiUrl }) {
 
           <button type="submit" className="btn btn-primary btn-full">Record Payment</button>
         </form>
+      )}
+
+      {/* Today's WhatsApp reminders */}
+      {reminders.length > 0 && (
+        <div className="form-card" style={{marginBottom: '12px'}}>
+          <h3 style={{marginBottom: '8px'}}>📱 Reminders to send ({reminders.length})</h3>
+          {reminders.map(r => (
+            <div key={r.payment_id} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderTop: '1px solid #eee'}}>
+              <div>
+                <strong>{r.name}</strong> <span style={{color: '#666'}}>{r.room}</span>
+                <div style={{fontSize: '12px', color: r.stage === 'overdue' ? '#d32f2f' : '#f57c00'}}>
+                  {stageLabel(r)} | {r.month} | ₹{r.amount}{r.reminder_count > 0 ? ` | sent ${r.reminder_count}x` : ''}
+                </div>
+              </div>
+              <button className="btn-sm btn-whatsapp" onClick={() => sendReminder(r)}>Send</button>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* Filter */}
