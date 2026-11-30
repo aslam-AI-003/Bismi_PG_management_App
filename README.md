@@ -233,3 +233,10 @@ No migration needed.
   - After saving, each tenant gets a **📱 Send** button with the bill message ready.
 - Automatic rent bills can be turned back on with `update settings set value = 'true' where key = 'auto_generate_rent';`.
 - The old Electricity page (room meter split) and the Payments "Generate Monthly Rent" button were removed from the app. Their API endpoints and old data stay in the database; the Full Backup still includes the Electricity sheet.
+
+### Publish bills + group message (v3.9)
+- Run `backend/migrations/010_publish_and_seen.sql`.
+- Bills saved on the **Bills** page are **drafts**: tenants cannot see them. Tap **Publish & share on WhatsApp**: the bills become visible in each tenant's login, and WhatsApp opens with one ready message for the PG group (editable first). Tenants log in with phone number + password and see their own Rent + EB + total, due date and a **Pay** button for the exact pending amount.
+- Each row shows **Draft**, **Not seen** or **Seen** (the tenant opened the app since the bill was saved or changed). **Remind** sends a personal WhatsApp to one tenant.
+- One payment screenshot covers all of a tenant's open bills (rent + EB). Marking one **Paid** or **Unpaid** in Payments → Review applies to every bill with that screenshot.
+- Bills made anywhere else (Payments → Add, checkout) are visible to the tenant immediately. Drafts are left out of reminders and the defaulters list.

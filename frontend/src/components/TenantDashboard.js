@@ -15,7 +15,11 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const [showPasswordForm, setShowPasswordForm] = useState(false);
   const [issueForm, setIssueForm] = useState({ title: '', description: '', category: 'General', priority: 'Normal' });
 
-  useEffect(() => { fetchProfile(); fetchIssues(); }, []);
+  useEffect(() => {
+    fetchProfile();
+    fetchIssues();
+    axios.post(`${apiUrl}/api/tenant/seen`).catch(() => {}); // lets the owner see who has opened their bill
+  }, []);
 
   const fetchProfile = async () => {
     try {
@@ -127,27 +131,18 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
     input.click();
   };
 
-  // Get due date for current month (10th)
-  const getDueDate = () => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-10`;
-  };
-
-  const getDueDateDisplay = () => {
-    const now = new Date();
-    const dueDate = new Date(now.getFullYear(), now.getMonth(), 10);
+  // Due date comes from the oldest unpaid bill
+  const getDueDateDisplay = (pendingBills) => {
+    const due = pendingBills.map(p => p.due_date).filter(Boolean).sort()[0];
+    if (!due) return { text: pendingBills.length ? 'Please pay soon' : 'No pending bill', color: 'green', icon: pendingBills.length ? '📅' : '✅', dateText: '' };
+    const [y, m, d] = due.split('-').map(Number);
     const today = new Date();
-    const daysLeft = Math.ceil((dueDate - today) / (1000 * 60 * 60 * 24));
-    
-    if (daysLeft < 0) {
-      return { text: `Overdue by ${Math.abs(daysLeft)} days`, color: 'red', icon: '🔴' };
-    } else if (daysLeft === 0) {
-      return { text: 'Due Today!', color: 'orange', icon: '⚠️' };
-    } else if (daysLeft <= 3) {
-      return { text: `Due in ${daysLeft} days`, color: 'orange', icon: '⏰' };
-    } else {
-      return { text: `Due: 10th (${daysLeft} days left)`, color: 'green', icon: '📅' };
-    }
+    const daysLeft = Math.round((new Date(y, m - 1, d) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
+    const dateText = new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+    if (daysLeft < 0) return { text: `Overdue by ${Math.abs(daysLeft)} days`, color: 'red', icon: '🔴', dateText };
+    if (daysLeft === 0) return { text: 'Due Today!', color: 'orange', icon: '⚠', dateText };
+    if (daysLeft <= 3) return { text: `Due in ${daysLeft} days`, color: 'orange', icon: '⏰', dateText };
+    return { text: `Due: ${dateText} (${daysLeft} days left)`, color: 'green', icon: '📅', dateText };
   };
 
   const downloadBill = (payment) => printPaymentReceipt(payment, tenant);
@@ -156,8 +151,25 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
 
   const currentMonth = new Date().toLocaleString('default', { month: 'long' });
   const currentYear = new Date().getFullYear();
-  const currentMonthPayment = profile.payments?.find(p => p.month === currentMonth && p.year === currentYear);
-  const dueInfo = getDueDateDisplay();
+  const readParts = (p) => {
+    const eb = Number(p.notes?.match(/EB: ₹(\d+)/)?.[1] || 0);
+    const rentMatch = p.notes?.match(/Rent: ₹(\d+)/);
+    return { rent: rentMatch ? Number(rentMatch[1]) : Math.max(0, Number(p.amount) - eb), eb };
+  };
+  const monthBills = (profile.payments || []).filter(p => p.month === currentMonth && p.year === currentYear);
+  const monthTotals = monthBills.reduce((t, p) => {
+    const { rent, eb } = readParts(p);
+    return { rent: t.rent + rent, eb: t.eb + eb, total: t.total + Number(p.amount) };
+  }, { rent: 0, eb: 0, total: 0 });
+  const monthStatus = monthBills.some(p => p.status === 'Under Review') ? 'Under Review'
+    : monthBills.length && monthBills.every(p => p.status === 'Paid') ? 'Paid' : 'Pending';
+  // One combined card for the month. No id: a screenshot then covers all open bills.
+  const currentMonthPayment = monthBills.length
+    ? { status: monthStatus, amount: monthTotals.total, notes: `Rent: ₹${monthTotals.rent}, EB: ₹${monthTotals.eb}` }
+    : undefined;
+  const pendingBills = (profile.payments || []).filter(p => p.status === 'Pending');
+  const pendingTotal = pendingBills.reduce((t, p) => t + Number(p.amount), 0);
+  const dueInfo = getDueDateDisplay(pendingBills);
 
   return (
     <div className="app">
@@ -315,10 +327,12 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <h3 className="section-title">💳 Payment Details</h3>
               <p><strong>UPI ID:</strong> {profile.hostel.upi_id}</p>
               <p><strong>Phone:</strong> {profile.hostel.payment_phone}</p>
-              <p><strong>Due Date:</strong> Every month 10th</p>
-              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${profile.tenant.monthly_rent}&cu=INR`} className="btn btn-pay btn-full" style={{marginTop:'10px'}}>
-                💳 Pay ₹{profile.tenant.monthly_rent} via UPI
+              {dueInfo.dateText && <p><strong>Due Date:</strong> {dueInfo.dateText}</p>}
+              {pendingTotal > 0 && (
+              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${pendingTotal}&cu=INR`} className="btn btn-pay btn-full" style={{marginTop:'10px'}}>
+                💳 Pay ₹{pendingTotal} via UPI
               </a>
+              )}
               {currentMonthPayment?.status === 'Under Review' ? (
                 <p style={{marginTop: '10px', padding: '8px', background: '#e3f2fd', borderRadius: '6px', fontSize: '13px'}}>
                   🔎 Screenshot received. Waiting for admin to confirm your payment.
@@ -363,7 +377,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
 
             {/* Due Date Info */}
             <div style={{background: '#f5f5f5', padding: '10px 14px', borderRadius: '8px', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
-              <span>{dueInfo.icon} <strong>Due Date:</strong> 10th of every month</span>
+              <span>{dueInfo.icon} <strong>Due Date:</strong> {dueInfo.dateText || '-'}</span>
               <span style={{color: dueInfo.color === 'red' ? '#d32f2f' : dueInfo.color === 'orange' ? '#f57c00' : '#4caf50', fontWeight: 'bold', fontSize: '12px'}}>
                 {dueInfo.text}
               </span>
@@ -411,10 +425,12 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <h3 className="section-title">💳 Pay Now</h3>
               <p>UPI: <strong>{profile.hostel.upi_id}</strong></p>
               <p>Phone: <strong>{profile.hostel.payment_phone}</strong></p>
-              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${profile.tenant.monthly_rent}&cu=INR`} className="btn btn-pay btn-full">
-                💳 Pay ₹{profile.tenant.monthly_rent} via UPI
+              {pendingTotal > 0 && (
+              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${pendingTotal}&cu=INR`} className="btn btn-pay btn-full">
+                💳 Pay ₹{pendingTotal} via UPI
               </a>
-              <a href={`https://wa.me/91${profile.hostel.payment_phone}?text=${encodeURIComponent(`Hi, I have paid my rent of ₹${profile.tenant.monthly_rent} for BISMI MEN'S PLAZA.\nName: ${tenant.name}\nRoom: ${tenant.room_number}\nMonth: ${currentMonth} ${currentYear}`)}`} 
+              )}
+              <a href={`https://wa.me/91${profile.hostel.payment_phone}?text=${encodeURIComponent(`Hi, I have paid ₹${pendingTotal || monthTotals.total} for BISMI MEN'S PLAZA.\nName: ${tenant.name}\nRoom: ${tenant.room_number}\nMonth: ${currentMonth} ${currentYear}`)}`} 
                  className="btn btn-whatsapp btn-full" target="_blank" rel="noreferrer" style={{marginTop: '8px'}}>
                 📱 Notify Payment via WhatsApp
               </a>

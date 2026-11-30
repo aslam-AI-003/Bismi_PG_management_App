@@ -23,6 +23,11 @@ function summarize(bills, monthlyRent = 0) {
   // EB is settled if it sits inside a bill that is already paid, or in a paid separate Electricity bill
   const ebLocked = (rentLocked && parsed.eb > 0) || ebBillLocked;
 
+  // draft = at least one bill the tenant cannot see yet. seen = every published bill has been opened by the tenant.
+  const draft = bills.some(b => !b.published_at);
+  const published = bills.filter(b => b.published_at);
+  const seen = published.length > 0 ? published.every(b => !!b.bill_seen_at) : null;
+
   let status = null;
   if (bills.length > 0) {
     status = bills.some(b => b.status === 'Under Review') ? 'Under Review' : bills.every(b => b.status === 'Paid') ? 'Paid' : 'Pending';
@@ -30,7 +35,7 @@ function summarize(bills, monthlyRent = 0) {
   return {
     rentBill, ebBill, rentPart: parsed.rent, ebInRent: parsed.eb, suffix: parsed.suffix,
     rent: parsed.rent, eb: parsed.eb + ebExtra,
-    rentLocked, ebLocked, ebBillLocked, status,
+    rentLocked, ebLocked, ebBillLocked, status, draft, seen,
     total: bills.reduce((s, b) => s + Number(b.amount), 0)
   };
 }
@@ -43,7 +48,8 @@ function planSave(bills, input, ctx) {
 
   const s = summarize(bills, 0);
   const ops = [];
-  const base = { customer_id: ctx.customerId, month: ctx.month, year: ctx.year, status: 'Pending', due_date: ctx.dueDate };
+  // New bills start as drafts: tenants cannot see them until the owner taps Publish
+  const base = { customer_id: ctx.customerId, month: ctx.month, year: ctx.year, status: 'Pending', due_date: ctx.dueDate, published_at: null };
 
   // --- Rent bill is already paid or sent for review: only EB can still change, as a separate bill ---
   if (s.rentLocked) {
@@ -51,7 +57,7 @@ function planSave(bills, input, ctx) {
     if (s.ebBill) {                                   // pending Electricity bill
       if (eb === Number(s.ebBill.amount)) return { result: 'unchanged', ops };
       if (eb === 0) return { result: 'skipped', reason: 'To remove this EB bill, delete it in Payments', ops };
-      ops.push({ type: 'update', id: s.ebBill.id, patch: { amount: eb, notes: buildNotes(0, eb) } });
+      ops.push({ type: 'update', id: s.ebBill.id, patch: { amount: eb, notes: buildNotes(0, eb), bill_seen_at: null } });
       return { result: 'updated', ops };
     }
     if (eb === 0) return { result: 'unchanged', ops };
@@ -76,7 +82,7 @@ function planSave(bills, input, ctx) {
   if (foldEbBill) ops.push({ type: 'delete', id: s.ebBill.id });
   ops.push({
     type: 'update', id: s.rentBill.id,
-    patch: { amount: total, payment_type: newEb > 0 ? 'Rent + EB' : 'Rent', notes: buildNotes(rent, newEb, s.suffix) }
+    patch: { amount: total, payment_type: newEb > 0 ? 'Rent + EB' : 'Rent', notes: buildNotes(rent, newEb, s.suffix), bill_seen_at: null }
   });
   return { result: 'updated', ops };
 }

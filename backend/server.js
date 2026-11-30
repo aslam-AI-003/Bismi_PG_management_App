@@ -185,7 +185,7 @@ app.get('/api/dashboard/analytics', asyncHandler(async (req, res) => {
     supabase.from('payments').select('month, year, amount').eq('status', 'Paid').gte('year', months[0].year),
     supabase.from('expenses').select('expense_date, amount').gte('expense_date', months[0].start),
     supabase.from('customers').select('check_in_date, check_out_date'),
-    supabase.from('payments').select('*, customers(name, phone, status, rooms(room_number))').eq('status', 'Pending')
+    supabase.from('payments').select('*, customers(name, phone, status, rooms(room_number))').eq('status', 'Pending').not('published_at', 'is', null)
   ]);
 
   const trend = analytics.buildTrend({
@@ -691,26 +691,28 @@ app.post('/api/payments/proof', upload.single('proof'), asyncHandler(async (req,
 
   const { month, year } = rem.istToday();
 
-  let payment = null;
+    // One payment covers all of the tenant's open bills (rent + EB, or an older month), so the same screenshot goes on each
+  let targets = [];
   if (req.body.payment_id) {
     const { data } = await supabase.from('payments').select('*').eq('id', req.body.payment_id).eq('customer_id', customer.id).maybeSingle();
     if (!data) return res.status(404).json({ error: 'Bill not found' });
-    payment = data;
+    if (data.status === 'Paid') return res.status(400).json({ error: 'This bill is already paid' });
+    targets = [data];
   } else {
-    const { data } = await supabase.from('payments').select('*')
-      .eq('customer_id', customer.id).eq('month', month).eq('year', year).neq('status', 'Paid')
-      .order('created_at', { ascending: false }).limit(1);
-    payment = data && data[0];
+    const { data: open } = await supabase.from('payments').select('*')
+      .eq('customer_id', customer.id).in('status', ['Pending', 'Under Review']).not('published_at', 'is', null).order('id');
+    const pending = (open || []).filter(p => p.status === 'Pending');
+    targets = pending.length ? pending : (open || []);   // only Under Review left: replace the screenshot
   }
-  if (payment && payment.status === 'Paid') return res.status(400).json({ error: 'This bill is already paid' });
+
 
   const path = await saveFile(`payment-proofs/${customer.id}`, req.file);
   const proofFields = { proof_url: path, proof_uploaded_at: new Date().toISOString(), status: 'Under Review', payment_method: 'UPI' };
 
-  if (payment) {
-    const { error } = await supabase.from('payments').update(proofFields).eq('id', payment.id);
+    if (targets.length > 0) {
+    const { error } = await supabase.from('payments').update(proofFields).in('id', targets.map(p => p.id));
     if (error) throw error;
-    return res.json({ id: payment.id, message: 'Screenshot submitted. Waiting for admin confirmation.' });
+    return res.json({ id: targets[0].id, bills: targets.length, message: 'Screenshot submitted. Waiting for admin confirmation.' });
   }
 
   const amount = Number(req.body.amount) > 0 ? Number(req.body.amount) : Number(customer.monthly_rent) || 0;
@@ -731,10 +733,19 @@ app.post('/api/payments/:id/review', asyncHandler(async (req, res) => {
     ? { status: 'Paid', payment_date: new Date().toISOString().split('T')[0], reviewed_at: new Date().toISOString() }
     : { status: 'Pending', proof_url: null, proof_uploaded_at: null, reviewed_at: new Date().toISOString() };
 
-  const { data, error } = await supabase.from('payments').update(update).eq('id', req.params.id).select();
+    const { data: payment } = await supabase.from('payments').select('id, customer_id, proof_url').eq('id', req.params.id).maybeSingle();
+  if (!payment) return res.status(404).json({ error: 'Payment not found' });
+
+  // A tenant's single screenshot can sit on several bills (rent + EB). Confirm or reject them together.
+  const ids = [payment.id];
+  if (payment.proof_url) {
+    const { data: same } = await supabase.from('payments').select('id')
+      .eq('customer_id', payment.customer_id).eq('proof_url', payment.proof_url).eq('status', 'Under Review');
+    (same || []).forEach(p => { if (!ids.includes(p.id)) ids.push(p.id); });
+  }
+  const { error } = await supabase.from('payments').update(update).in('id', ids);
   if (error) throw error;
-  if (!data || data.length === 0) return res.status(404).json({ error: 'Payment not found' });
-  res.json({ message: action === 'paid' ? 'Marked as Paid' : 'Marked as Unpaid' });
+  res.json({ message: action === 'paid' ? 'Marked as Paid' : 'Marked as Unpaid', bills: ids.length });
 }));
 
 // Bills created by the manual form use 'Rent + EB'; the generator uses 'Rent'. Either counts as this month's rent.
@@ -1066,11 +1077,13 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
   if (error || !customer) return res.status(404).json({ error: 'Tenant not found' });
   await attachRoomBed(customer);
 
-  const { data: payments } = await supabase
+  let { data: payments } = await supabase
     .from('payments')
-    .select('id, amount, payment_type, payment_method, payment_date, month, year, status, invoice_number, notes, proof_url, proof_uploaded_at')
+    .select('id, amount, payment_type, payment_method, payment_date, due_date, month, year, status, invoice_number, notes, proof_url, proof_uploaded_at, published_at')
     .eq('customer_id', req.params.id)
     .order('created_at', { ascending: false });
+  // Tenants see only published bills. Drafts from the Bills page stay hidden until the owner publishes.
+  if (req.user.role === 'tenant') payments = (payments || []).filter(p => p.published_at);
   await signFields(payments || [], ['proof_url']);
 
   const { data: settingsData } = await supabase.from('settings').select('*');
@@ -1450,8 +1463,9 @@ app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
 
   const { data: pending, error } = await supabase
     .from('payments')
-    .select('*, customers(name, phone, status, rooms(room_number))')
-    .eq('status', 'Pending');
+        .select('*, customers(name, phone, status, rooms(room_number))')
+    .eq('status', 'Pending')
+    .not('published_at', 'is', null);
   if (error) throw error;
 
   const hostelName = settings.hostel_name || "BISMI MEN'S PLAZA";
@@ -1542,7 +1556,7 @@ app.get('/api/billing/:year/:month', asyncHandler(async (req, res) => {
     const last = lastBy[t.id] ? billing.summarize(lastBy[t.id], 0) : null;
 
     // WhatsApp message for what is still unpaid this month
-    const due = mine.filter(b => b.status === 'Pending').map(b => eb.parseBill(b));
+    const due = mine.filter(b => b.status === 'Pending' && b.published_at).map(b => eb.parseBill(b));
     const rentDue = due.reduce((x, d) => x + d.rent, 0), ebDue = due.reduce((x, d) => x + d.eb, 0);
     const phone = auth.digitsOnly(t.phone).slice(-10);
     const link = due.length && phone
@@ -1555,7 +1569,7 @@ app.get('/api/billing/:year/:month', asyncHandler(async (req, res) => {
     return {
       customer_id: t.id, name: t.name, monthly_rent: Number(t.monthly_rent) || 0,
       rent: s.rent, eb: s.eb, rent_locked: s.rentLocked, eb_locked: s.ebLocked,
-      status: s.status, total: s.total, has_bill: mine.length > 0,
+      status: s.status, total: s.total, has_bill: mine.length > 0, draft: s.draft, seen: s.seen,
       last: last ? { rent: last.rent, eb: last.eb } : null,
       whatsapp_link: link
     };
@@ -1566,7 +1580,15 @@ app.get('/api/billing/:year/:month', asyncHandler(async (req, res) => {
   if (byRoom['null'] || byRoom['undefined']) {
     groups.push({ room_id: null, room_number: 'No room', tenants: (byRoom['null'] || []).map(rowFor) });
   }
-  res.json({ month, year, due_date: dueDateISO, rooms: groups });
+  const all = groups.flatMap(g => g.tenants);
+  res.json({
+    month, year, due_date: dueDateISO, hostel_name: hostelName, rooms: groups,
+    counts: {
+      drafts: all.filter(t => t.draft).length,                       // bills tenants cannot see yet
+      published: all.filter(t => t.has_bill && !t.draft).length,
+      unseen: all.filter(t => t.seen === false).length
+    }
+  });
 }));
 
 // Save the sheet. Safe to run again: unchanged rows are skipped, paid bills are never touched.
@@ -1611,6 +1633,28 @@ app.post('/api/billing/save', asyncHandler(async (req, res) => {
     else tally[plan.result] += 1;
   }
   res.json({ message: `${tally.created} created, ${tally.updated} updated`, ...tally });
+}));
+
+// Make this month's draft bills visible to tenants
+app.post('/api/billing/publish', asyncHandler(async (req, res) => {
+  const { month } = req.body || {};
+  const year = parseInt(req.body?.year, 10);
+  if (!rem.MONTH_NAMES.includes(month) || !Number.isInteger(year)) return res.status(400).json({ error: 'Invalid month or year' });
+  const { data, error } = await supabase.from('payments')
+    .update({ published_at: new Date().toISOString(), bill_seen_at: null })
+    .eq('month', month).eq('year', year).in('payment_type', BILL_TYPES).is('published_at', null).select('id');
+  if (error) throw error;
+  res.json({ message: `${(data || []).length} bills published`, published: (data || []).length });
+}));
+
+// Tenant opened the app: mark their published bills as seen
+app.post('/api/tenant/seen', asyncHandler(async (req, res) => {
+  if (req.user.role !== 'tenant') return res.status(403).json({ error: 'Not allowed' });
+  const { error } = await supabase.from('payments')
+    .update({ bill_seen_at: new Date().toISOString() })
+    .eq('customer_id', req.user.id).not('published_at', 'is', null).is('bill_seen_at', null);
+  if (error) throw error;
+  res.json({ ok: true });
 }));
 
 // ==================== EXPORT & AUDIT LOG ====================

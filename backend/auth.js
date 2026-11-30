@@ -70,6 +70,7 @@ const PUBLIC_ROUTES = [
 const TENANT_ROUTES = [
   ['GET', /^\/tenant\/\d+$/],
   ['POST', /^\/tenant\/change-password$/],
+  ['POST', /^\/tenant\/seen$/],
   ['GET', /^\/issues\/tenant\/\d+$/],
   ['POST', /^\/issues$/],
   ['PUT', /^\/customers\/\d+$/],

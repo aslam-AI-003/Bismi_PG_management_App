@@ -1,10 +1,31 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const money = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
 const num = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? n : 0; };
 const show = (n) => (n > 0 ? String(n) : '');
+
+const dueText = (iso) => {
+  if (!iso) return '10th';
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+};
+
+// One message for the PG WhatsApp group. The owner can edit it before sending.
+const groupMessage = ({ hostel, month, year, dueDate }) =>
+`🏠 *${hostel}*
+
+Guys 🙏 *${month} ${year}* rent + EB update pannitten.
+Ungaloda bill-ah inga check pannunga 👇
+
+🔗 ${window.location.origin}
+(Login: phone number + password. Mudhal thadavai-na password = phone number-oda last 4 digits)
+
+📅 Last date: *${dueText(dueDate)}*
+💳 Pay panni, app-laye payment screenshot upload pannidunga.
+
+Edhaavadhu doubt-na enkitta kelunga. Thank you 🙏`;
 
 // Owner types rent and EB for every active tenant (grouped by room), then saves all bills at once.
 function Billing({ apiUrl }) {
@@ -17,6 +38,10 @@ function Billing({ apiUrl }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [msg, setMsg] = useState('');
+  const msgKeyRef = useRef(''); // month the group message was built for
+  const [showMsg, setShowMsg] = useState(false);
+  const [publishing, setPublishing] = useState(false);
 
   const load = useCallback(async (m, y) => {
     setLoading(true);
@@ -24,6 +49,11 @@ function Billing({ apiUrl }) {
     try {
       const res = await axios.get(`${apiUrl}/api/billing/${y}/${m}`);
       setData(res.data);
+      const key = `${y}-${m}`;
+      if (msgKeyRef.current !== key) {
+        msgKeyRef.current = key;
+        setMsg(groupMessage({ hostel: res.data.hostel_name, month: m, year: y, dueDate: res.data.due_date }));
+      }
       const start = {};
       res.data.rooms.forEach(r => r.tenants.forEach(t => { start[t.customer_id] = { rent: show(t.rent), eb: show(t.eb) }; }));
       setEdits(start);
@@ -103,6 +133,33 @@ function Billing({ apiUrl }) {
     setSaving(false);
   };
 
+  const copyMsg = async () => {
+    try { await navigator.clipboard.writeText(msg); alert('Message copied. Paste it in the PG group.'); }
+    catch (e) { window.prompt('Copy this message:', msg); }
+  };
+
+  // Publish (tenants can now see the bills), then open WhatsApp so the owner picks the PG group and sends
+  const publishAndShare = async (share) => {
+    if (pending.length > 0) { alert('Save your changes first.'); return; }
+    // Open the tab now (inside the tap) so the browser does not block it after the network call
+    const tab = share ? window.open('about:blank', '_blank') : null;
+    setPublishing(true);
+    setError('');
+    try {
+      const res = data.counts.drafts > 0 ? await axios.post(`${apiUrl}/api/billing/publish`, { month, year }) : null;
+      if (share) {
+        const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        if (tab) tab.location.href = url; else window.location.href = url;
+      }
+      if (res) setNotice(`✅ ${res.data.published} bills published. Tenants can see them now.`);
+      await load(month, year);
+    } catch (err) {
+      if (tab) tab.close();
+      setError(err.response?.data?.error || err.message);
+    }
+    setPublishing(false);
+  };
+
   const totals = tenants.reduce((s, t) => {
     const v = valueOf(t);
     return { rent: s.rent + num(v.rent), eb: s.eb + num(v.eb) };
@@ -111,7 +168,10 @@ function Billing({ apiUrl }) {
   const badge = (t) => {
     if (t.status === 'Paid') return <span className="bill-badge paid">✅ Paid</span>;
     if (t.status === 'Under Review') return <span className="bill-badge review">🔎 Review</span>;
-    if (t.status === 'Pending') return <span className="bill-badge">Bill ready</span>;
+    if (t.draft) return <span className="bill-badge">📝 Draft</span>;
+    if (t.status === 'Pending') return t.seen
+      ? <span className="bill-badge review">👁 Seen</span>
+      : <span className="bill-badge">○ Not seen</span>;
     return null;
   };
 
@@ -131,6 +191,26 @@ function Billing({ apiUrl }) {
 
       {!loading && data && data.rooms.length === 0 && <p className="empty-text">No active tenants</p>}
 
+      {!loading && data && (data.counts.drafts > 0 || data.counts.published > 0) && (
+        <div className="calculation-box" style={{marginBottom: '12px', background: data.counts.drafts > 0 ? '#fff8e1' : '#e8f5e9'}}>
+          {data.counts.drafts > 0 ? (
+            <p><strong>📣 {data.counts.drafts} bills ready.</strong> Tenants-ku innum theriyaadhu. Publish panna avanga login-la paarpaanga.</p>
+          ) : (
+            <p><strong>✅ Published.</strong> 👁 {data.counts.published - data.counts.unseen} of {data.counts.published} tenants bill-ah paathaanga.</p>
+          )}
+          <button className="btn-sm btn-secondary" style={{margin: '6px 0'}} onClick={() => setShowMsg(!showMsg)}>{showMsg ? 'Hide message' : '✏️ Group message paaru / maathu'}</button>
+          {showMsg && <textarea value={msg} onChange={e => setMsg(e.target.value)} rows={11} style={{width: '100%', fontSize: '13px', boxSizing: 'border-box', marginBottom: '6px'}} />}
+          <div className="action-buttons">
+            <button className="btn btn-primary" disabled={publishing || pending.length > 0} onClick={() => publishAndShare(true)}>
+              {publishing ? 'Please wait...' : data.counts.drafts > 0 ? '📣 Publish & share on WhatsApp' : '📱 Share message again'}
+            </button>
+            {data.counts.drafts > 0 && <button className="btn btn-secondary" disabled={publishing || pending.length > 0} onClick={() => publishAndShare(false)}>Publish only</button>}
+            <button className="btn btn-secondary" onClick={copyMsg}>📋 Copy</button>
+          </div>
+          {pending.length > 0 && <p style={{fontSize: '12px', color: '#b25e00'}}>Munnadi keezha "Save bills" click pannunga.</p>}
+        </div>
+      )}
+
       {!loading && data && data.rooms.map(room => (
         <div key={room.room_id ?? 'none'} className="bill-room">
           <h3>🛏️ {room.room_number}</h3>
@@ -147,7 +227,7 @@ function Billing({ apiUrl }) {
                   <span className="bill-name">{t.name}</span>
                   <span style={{display: 'flex', gap: '6px', alignItems: 'center'}}>
                     {badge(t)}
-                    {t.whatsapp_link && <a className="btn-sm btn-whatsapp" href={t.whatsapp_link} target="_blank" rel="noreferrer">📱 Send</a>}
+                    {t.whatsapp_link && <a className="btn-sm btn-whatsapp" href={t.whatsapp_link} target="_blank" rel="noreferrer">📱 Remind</a>}
                   </span>
                 </div>
                 <div className="bill-fields">
