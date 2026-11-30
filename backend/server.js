@@ -1212,9 +1212,10 @@ app.post('/api/tenant/login', asyncHandler(async (req, res) => {
   const key = `tenant:${phone}`;
   if (await auth.isLocked(key)) return res.status(429).json(LOCKED);
 
+  // Only the columns needed to check the password (no embeds, no Aadhaar etc.)
   const { data: candidates, error } = await supabase
     .from('customers')
-    .select('*, rooms(room_number), beds(bed_number)')
+    .select('id, name, phone, password_hash')
     .eq('status', 'Active');
   if (error) throw error;
 
@@ -1231,7 +1232,14 @@ app.post('/api/tenant/login', asyncHandler(async (req, res) => {
 
   await auth.clearFails(key);
   await audit.record({ actor: { role: 'tenant', id: customer.id, name: customer.name }, method: 'POST', path: '/tenant/login', ip: req.ip, action: 'Tenant logged in' });
-  const tenant = sanitizeTenantRow(customer);
+  // Load the full profile for this one tenant, with room and bed names
+  const { data: full, error: fullErr } = await supabase.from('customers').select('*').eq('id', customer.id).maybeSingle();
+  if (fullErr || !full) throw fullErr || new Error('Tenant not found');
+  const [{ data: room }, { data: bed }] = await Promise.all([
+    full.room_id ? supabase.from('rooms').select('room_number').eq('id', full.room_id).maybeSingle() : { data: null },
+    full.bed_id ? supabase.from('beds').select('bed_number').eq('id', full.bed_id).maybeSingle() : { data: null }
+  ]);
+  const tenant = sanitizeTenantRow({ ...full, rooms: room, beds: bed });
   await publicCustomers(tenant);
   res.json({ success: true, role: 'tenant', token: auth.signToken({ role: 'tenant', id: customer.id, name: customer.name }), tenant });
 }));
@@ -1558,7 +1566,8 @@ app.use((err, req, res, next) => {
   const status = err.status || 500;
   if (status < 500) return res.status(status).json({ error: err.message });
   res.status(500).json({
-    error: process.env.NODE_ENV === 'production' ? 'Something went wrong' : err.message
+    error: process.env.NODE_ENV === 'production' ? 'Something went wrong' : err.message,
+    code: typeof err.code === 'string' ? err.code : undefined // e.g. PGRST201 or 42501, no sensitive detail
   });
 });
 
