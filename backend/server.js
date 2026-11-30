@@ -8,6 +8,7 @@ const helmet = require('helmet');
 const auth = require('./auth');
 const { signFields, saveFile } = require('./storage');
 const rem = require('./reminders');
+const { computeSettlement, cleanDeductions } = require('./settlement');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -252,6 +253,17 @@ app.delete('/api/rooms/:id', asyncHandler(async (req, res) => {
 }));
 
 // ==================== CUSTOMERS ====================
+// Mark the customer as vacated, free their bed and update the room count.
+async function freeBedAndVacate(customer, checkOutDate) {
+  if (customer && customer.bed_id) {
+    await supabase.from('beds').update({ status: 'Vacant', customer_id: null }).eq('id', customer.bed_id);
+    try { await supabase.rpc('decrement_occupied_beds', { room_id_param: customer.room_id }); } catch (e) { /* function may not exist */ }
+  }
+  await supabase.from('customers')
+    .update({ status: 'Vacated', check_out_date: checkOutDate, bed_id: null, room_id: null })
+    .eq('id', customer.id);
+}
+
 app.get('/api/customers', asyncHandler(async (req, res) => {
   const { data, error } = await supabase
     .from('customers')
@@ -346,19 +358,10 @@ app.put('/api/customers/:id', asyncHandler(async (req, res) => {
     return res.json({ message: 'Profile updated successfully' });
   }
 
-  // If checking out
+  // If checking out (quick checkout without settlement; the Check Out screen uses /checkout instead)
   if (status === 'Vacated') {
     const { data: customer } = await supabase.from('customers').select('*').eq('id', req.params.id).single();
-    if (customer && customer.bed_id) {
-      // Mark bed as vacant
-      await supabase.from('beds').update({ status: 'Vacant', customer_id: null }).eq('id', customer.bed_id);
-      // Try to decrement room occupied count (ignore error if function doesn't exist)
-      try { await supabase.rpc('decrement_occupied_beds', { room_id_param: customer.room_id }); } catch(e) {}
-    }
-    // Also clear the bed_id and room_id from the customer record
-    await supabase.from('customers')
-      .update({ status: 'Vacated', check_out_date: new Date().toISOString().split('T')[0], bed_id: null, room_id: null })
-      .eq('id', req.params.id);
+    await freeBedAndVacate(customer, rem.istToday().iso);
   } else {
     // Build update object - only include fields that are provided
     const updateData = {};
@@ -393,6 +396,105 @@ app.delete('/api/customers/:id', asyncHandler(async (req, res) => {
   const { error } = await supabase.from('customers').delete().eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Customer deleted successfully' });
+}));
+
+// ==================== CHECKOUT SETTLEMENT ====================
+const isoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(Date.parse(v));
+
+// What the tenant owes / is owed before checkout
+app.get('/api/customers/:id/checkout-preview', asyncHandler(async (req, res) => {
+  const { data: customer } = await supabase.from('customers')
+    .select('id, name, phone, status, security_deposit, monthly_rent, check_in_date, rooms(room_number), beds(bed_number)')
+    .eq('id', req.params.id).maybeSingle();
+  if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+
+  const { data: unpaid } = await supabase.from('payments').select('id, month, year, amount, status, payment_type')
+    .eq('customer_id', customer.id).in('status', ['Pending', 'Under Review']);
+  const bills = (unpaid || []).filter(p => p.status === 'Pending');
+  const underReview = (unpaid || []).filter(p => p.status === 'Under Review');
+
+  const calc = computeSettlement({ deposit: customer.security_deposit, bills, deductions: [] });
+  res.json({
+    customer: { id: customer.id, name: customer.name, status: customer.status, room_number: customer.rooms?.room_number || null, bed_number: customer.beds?.bed_number || null, check_in_date: customer.check_in_date, monthly_rent: customer.monthly_rent },
+    deposit: calc.deposit_held, bills, under_review_count: underReview.length, dues_total: calc.dues_total
+  });
+}));
+
+app.post('/api/customers/:id/checkout', asyncHandler(async (req, res) => {
+  const deductions = cleanDeductions(req.body?.deductions);
+  const checkOutDate = req.body?.check_out_date ? String(req.body.check_out_date) : rem.istToday().iso;
+  if (!isoDate(checkOutDate)) return res.status(400).json({ error: 'Invalid check-out date' });
+
+  const { data: customer } = await supabase.from('customers')
+    .select('*, rooms(room_number), beds(bed_number)').eq('id', req.params.id).maybeSingle();
+  if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+  if (customer.status !== 'Active') return res.status(400).json({ error: 'Tenant is already checked out' });
+
+  const { data: unpaid } = await supabase.from('payments').select('*')
+    .eq('customer_id', customer.id).in('status', ['Pending', 'Under Review']);
+  if ((unpaid || []).some(p => p.status === 'Under Review')) {
+    return res.status(400).json({ error: 'A payment screenshot is waiting for review. Mark it Paid or Unpaid first.' });
+  }
+  const bills = unpaid || [];
+  const calc = computeSettlement({ deposit: customer.security_deposit, bills, deductions });
+
+  // Claim the checkout first so a double tap cannot settle twice
+  const { data: claimed, error: claimErr } = await supabase.from('customers')
+    .update({ status: 'Vacated', check_out_date: checkOutDate }).eq('id', customer.id).eq('status', 'Active').select('id');
+  if (claimErr) throw claimErr;
+  if (!claimed || claimed.length === 0) return res.status(409).json({ error: 'Tenant is already checked out' });
+
+  // Apply the deposit to dues, oldest bill first
+  const today = rem.istToday().iso;
+  const note = 'Adjusted from security deposit at checkout';
+  for (const id of calc.fully_covered_bill_ids) {
+    await supabase.from('payments').update({ status: 'Paid', payment_method: 'Deposit Adjustment', payment_date: today, notes: note }).eq('id', id);
+  }
+  if (calc.partial) {
+    const bill = bills.find(b => b.id === calc.partial.id);
+    await supabase.from('payments').update({ amount: calc.partial.left }).eq('id', bill.id);
+    await supabase.from('payments').insert({
+      customer_id: customer.id, amount: calc.partial.covered, payment_type: bill.payment_type || 'Rent',
+      payment_method: 'Deposit Adjustment', payment_date: today, month: bill.month, year: bill.year,
+      status: 'Paid', invoice_number: `INV-${Date.now()}-${customer.id}`, notes: note
+    });
+  }
+
+  const roomLabel = [customer.rooms?.room_number, customer.beds?.bed_number].filter(Boolean).join(' / ');
+  const { data: settlement, error } = await supabase.from('settlements').insert({
+    customer_id: customer.id,
+    receipt_number: `SET-${checkOutDate.replace(/-/g, '')}-${customer.id}`,
+    tenant_name: customer.name, room_label: roomLabel,
+    check_in_date: customer.check_in_date, check_out_date: checkOutDate, monthly_rent: customer.monthly_rent || 0,
+    deposit_held: calc.deposit_held, dues_total: calc.dues_total, dues_adjusted: calc.dues_adjusted,
+    deductions, deductions_total: calc.deductions_total,
+    refund_amount: calc.refund_amount, balance_due: calc.balance_due,
+    refund_method: req.body?.refund_method || null,
+    refund_status: calc.refund_amount > 0 ? 'Pending' : 'None',
+    notes: req.body?.notes ? String(req.body.notes).slice(0, 500) : null
+  }).select().single();
+  if (error) throw error;
+
+  await freeBedAndVacate(customer, checkOutDate);
+  res.json({ message: 'Checkout completed', settlement });
+}));
+
+app.get('/api/customers/:id/settlement', asyncHandler(async (req, res) => {
+  const { data } = await supabase.from('settlements').select('*').eq('customer_id', req.params.id).maybeSingle();
+  if (!data) return res.status(404).json({ error: 'No settlement found' });
+  res.json(data);
+}));
+
+// Admin gave the refund to the tenant
+app.post('/api/settlements/:id/refund', asyncHandler(async (req, res) => {
+  const refundedOn = req.body?.refunded_on || rem.istToday().iso;
+  if (!isoDate(refundedOn)) return res.status(400).json({ error: 'Invalid date' });
+  const update = { refund_status: 'Refunded', refunded_on: refundedOn };
+  if (req.body?.refund_method) update.refund_method = String(req.body.refund_method).slice(0, 50);
+  const { data, error } = await supabase.from('settlements').update(update).eq('id', req.params.id).select().maybeSingle();
+  if (error) throw error;
+  if (!data) return res.status(404).json({ error: 'Settlement not found' });
+  res.json(data);
 }));
 
 // ==================== PAYMENTS ====================

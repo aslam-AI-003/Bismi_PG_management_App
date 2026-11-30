@@ -185,3 +185,11 @@ Note: Vercel limits a request body to 4.5MB. The app shrinks photos before uploa
 - A Vercel Cron job (`/api/cron/daily`, 9:00 AM IST) creates this month's rent bills for all active tenants. Due day, bill day and reminder lead time are rows in the `settings` table (`due_day`=10, `rent_generate_day`=1, `reminder_days_before`=3).
 - **Payments → Reminders to send**: lists tenants due in 3 days, due today, or overdue (every 2 days). Tap **Send** to open WhatsApp with the message ready. Tenants who already uploaded a screenshot are skipped.
 - Vercel Hobby plan allows one cron run per day, which is all this needs.
+
+### Checkout settlement & receipts (v3.3)
+- Run `backend/migrations/005_settlements.sql`.
+- **Tenants → tenant → Check Out**: shows deposit held and unpaid bills, lets you add deductions (damage, cleaning, notice period), calculates the refund (or the balance the tenant must pay), then vacates the bed.
+- The deposit pays the oldest unpaid bills first (marked "Deposit Adjustment"), then deductions. A bill only partly covered is split into a Paid part and a Pending remainder.
+- Checkout is blocked while a payment screenshot is still "Under Review".
+- **Print / Save PDF** works for the settlement receipt, the move-in receipt (tenant page) and rent receipts (tenant app). It uses the browser print dialog, so choose "Save as PDF".
+- **Mark Refund Given** records when the refund was handed over.

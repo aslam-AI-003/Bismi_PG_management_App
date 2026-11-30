@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { compressImage } from '../imageUtils';
+import Checkout from './Checkout';
+import { printSettlementReceipt, printMoveInReceipt } from '../receipt';
 
 function Customers({ apiUrl, onViewProfile }) {
   const [customers, setCustomers] = useState([]);
@@ -10,6 +12,8 @@ function Customers({ apiUrl, onViewProfile }) {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [filter, setFilter] = useState('Active');
   const [idProofFile, setIdProofFile] = useState(null);
+  const [showCheckout, setShowCheckout] = useState(false);
+  const [settlement, setSettlement] = useState(null);
   const [form, setForm] = useState({
     name: '', phone: '', email: '', emergency_contact: '', emergency_name: '',
     aadhaar_number: '', address: '', room_id: '', bed_id: '',
@@ -97,15 +101,26 @@ function Customers({ apiUrl, onViewProfile }) {
     input.click();
   };
 
-  const checkoutCustomer = async (id) => {
-    if (window.confirm('Check out this tenant?')) {
-      try {
-        await axios.put(`${apiUrl}/api/customers/${id}`, { status: 'Vacated' });
-        fetchCustomers();
-        fetchVacantBeds();
-        setSelectedCustomer(null);
-      } catch (err) { alert('Error checking out'); }
-    }
+  const loadSettlement = async (id) => {
+    try {
+      const res = await axios.get(`${apiUrl}/api/customers/${id}/settlement`);
+      setSettlement(res.data);
+    } catch (err) { setSettlement(null); }
+  };
+
+  const markRefunded = async () => {
+    if (!window.confirm(`Mark refund of ₹${settlement.refund_amount} as given to ${settlement.tenant_name}?`)) return;
+    try {
+      const res = await axios.post(`${apiUrl}/api/settlements/${settlement.id}/refund`, {});
+      setSettlement(res.data);
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
+  const finishCheckout = () => {
+    setShowCheckout(false);
+    setSelectedCustomer(null);
+    fetchCustomers();
+    fetchVacantBeds();
   };
 
   const resetTenantPassword = async (customer) => {
@@ -152,6 +167,18 @@ function Customers({ apiUrl, onViewProfile }) {
       fetchCustomers();
     } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
   };
+
+  if (selectedCustomer && showCheckout) {
+    return (
+      <div className="page">
+        <div className="page-header">
+          <button className="back-btn" onClick={() => setShowCheckout(false)}>← Back</button>
+          <h2>Check Out</h2>
+        </div>
+        <Checkout apiUrl={apiUrl} customerId={selectedCustomer.id} onClose={() => setShowCheckout(false)} onDone={finishCheckout} />
+      </div>
+    );
+  }
 
   if (selectedCustomer) {
     return (
@@ -260,11 +287,33 @@ function Customers({ apiUrl, onViewProfile }) {
           </button>
           <a href={`tel:${selectedCustomer.phone}`} className="btn btn-primary">📞 Call</a>
           {selectedCustomer.status === 'Active' && (
-            <button className="btn btn-danger" onClick={() => checkoutCustomer(selectedCustomer.id)}>
-              🚪 Check Out
-            </button>
+            <>
+              <button className="btn btn-secondary" onClick={() => printMoveInReceipt(selectedCustomer)}>🧾 Move-in Receipt</button>
+              <button className="btn btn-danger" onClick={() => setShowCheckout(true)}>
+                🚪 Check Out
+              </button>
+            </>
+          )}
+          {selectedCustomer.status === 'Vacated' && (
+            <button className="btn btn-secondary" onClick={() => loadSettlement(selectedCustomer.id)}>🧾 Settlement</button>
           )}
         </div>
+        {selectedCustomer.status === 'Vacated' && settlement && settlement.customer_id === selectedCustomer.id && (
+          <div className="detail-card">
+            <h3 className="section-title">Checkout Settlement</h3>
+            <p><strong>Deposit held:</strong> ₹{settlement.deposit_held}</p>
+            <p><strong>Dues adjusted:</strong> ₹{settlement.dues_adjusted} | <strong>Deductions:</strong> ₹{settlement.deductions_total}</p>
+            {settlement.balance_due > 0
+              ? <p><strong>Tenant still owes:</strong> ₹{settlement.balance_due}</p>
+              : <p><strong>Refund:</strong> ₹{settlement.refund_amount} ({settlement.refund_status})</p>}
+            <div className="action-buttons" style={{marginTop: '8px'}}>
+              <button className="btn btn-primary" onClick={() => printSettlementReceipt(settlement)}>🧾 Print / Save PDF</button>
+              {settlement.refund_status === 'Pending' && settlement.refund_amount > 0 && (
+                <button className="btn btn-green" onClick={markRefunded}>💸 Mark Refund Given</button>
+              )}
+            </div>
+          </div>
+        )}
 
         {selectedCustomer.payments && selectedCustomer.payments.length > 0 && (
           <>

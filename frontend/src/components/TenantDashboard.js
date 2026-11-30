@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import ChangePassword from './ChangePassword';
 import { compressImage, MAX_UPLOAD_BYTES } from '../imageUtils';
+import { printPaymentReceipt } from '../receipt';
 
 function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const [profile, setProfile] = useState(null);
@@ -149,47 +150,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
     }
   };
 
-  const downloadBill = (payment) => {
-    const rentMatch = payment.notes?.match(/Rent: ₹(\d+)/);
-    const ebMatch = payment.notes?.match(/EB: ₹(\d+)/);
-    const rent = rentMatch ? rentMatch[1] : payment.amount;
-    const eb = ebMatch ? ebMatch[1] : '0';
-    
-    const billContent = `
-════════════════════════════════
-     BISMI MEN'S PLAZA
-     RENT RECEIPT
-════════════════════════════════
-
-Name: ${tenant.name}
-Room: ${tenant.room_number}
-Month: ${payment.month} ${payment.year}
-
-────────────────────────────────
-Rent Amount:     ₹${rent}
-EB Charge:       ₹${eb}
-────────────────────────────────
-TOTAL:           ₹${payment.amount}
-────────────────────────────────
-
-Status: ${payment.status}
-Method: ${payment.payment_method || '-'}
-Date: ${payment.payment_date || '-'}
-Invoice: ${payment.invoice_number || '-'}
-
-════════════════════════════════
-UPI: 9894092449@jupiteraxis
-Phone: 9894092449
-════════════════════════════════
-     Thank you! 🙏
-    `;
-    const blob = new Blob([billContent], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Bill_${payment.month}_${payment.year}.txt`;
-    a.click();
-  };
+  const downloadBill = (payment) => printPaymentReceipt(payment, tenant);
 
   if (!profile) return <div className="loading">Loading...</div>;
 
@@ -436,7 +397,7 @@ Phone: 9894092449
                       <span>🏠 Rent: ₹{rent}</span>
                       <span>⚡ EB: ₹{eb}</span>
                       {p.status === 'Paid' && (
-                        <button className="btn-sm btn-green" onClick={() => downloadBill(p)} style={{fontSize: '11px', padding: '2px 6px'}}>📥 Bill</button>
+                        <button className="btn-sm btn-green" onClick={() => downloadBill(p)} style={{fontSize: '11px', padding: '2px 6px'}}>🧾 Receipt</button>
                       )}
                     </div>
                   </div>
