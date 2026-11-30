@@ -4,7 +4,7 @@
   "description": "Bismi PG Management App - Supabase PostgreSQL Backend - Developed by ASVEN Technology",
   "main": "server.js",
   "engines": {
-    "node": "20.x"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node server.js",
