@@ -164,8 +164,8 @@ function Dashboard({ apiUrl, onNavigate }) {
           <button className="action-btn" onClick={() => onNavigate('payments')}>
             <span>💳</span> Record Payment
           </button>
-          <button className="action-btn" onClick={() => onNavigate('electricity')}>
-            <span>⚡</span> Meter Reading
+          <button className="action-btn" onClick={() => onNavigate('billing')}>
+            <span>🧾</span> Create Bills
           </button>
           <button className="action-btn" onClick={() => onNavigate('expenses')}>
             <span>📝</span> Add Expense

@@ -29,7 +29,7 @@ function ExportPage({ apiUrl }) {
       <div className="detail-card">
         <h3 className="section-title">💾 Full Backup</h3>
         <p style={{fontSize: '13px', color: '#666', marginBottom: '8px'}}>
-          One Excel file with tenants, payments, expenses, electricity, rooms, beds, issues and settlements.
+          One Excel file with tenants, payments, expenses, rooms, beds, issues and settlements.
           Download it once a week. It contains Aadhaar and phone numbers, so keep it private.
         </p>
         <Button id="backup" type="backup" label="⬇️ Download Full Backup" />
@@ -58,7 +58,6 @@ function ExportPage({ apiUrl }) {
           <Button id="tenants" type="tenants" label="Tenants" />
           <Button id="payments" type="payments" label="All payments" />
           <Button id="expenses" type="expenses" label="Expenses" />
-          <Button id="electricity" type="electricity" label="Electricity" />
         </div>
       </div>
     </div>

@@ -232,4 +232,4 @@ No migration needed.
   - Saving again is safe: unchanged rows are skipped. An empty rent and EB creates no bill.
   - After saving, each tenant gets a **📱 Send** button with the bill message ready.
 - Automatic rent bills can be turned back on with `update settings set value = 'true' where key = 'auto_generate_rent';`.
-- The older Electricity page (room meter split) is still available in the sidebar.
+- The old Electricity page (room meter split) and the Payments "Generate Monthly Rent" button were removed from the app. Their API endpoints and old data stay in the database; the Full Backup still includes the Electricity sheet.

@@ -6,7 +6,6 @@ import Dashboard from './components/Dashboard';
 import Customers from './components/Customers';
 import Rooms from './components/Rooms';
 import Payments from './components/Payments';
-import Electricity from './components/Electricity';
 import Expenses from './components/Expenses';
 import Issues from './components/Issues';
 import Reports from './components/Reports';
@@ -95,7 +94,6 @@ function App() {
       case 'customers': return <Customers apiUrl={API_URL} onViewProfile={setViewProfileId} />;
       case 'rooms': return <Rooms apiUrl={API_URL} />;
       case 'payments': return <Payments apiUrl={API_URL} />;
-      case 'electricity': return <Electricity apiUrl={API_URL} />;
       case 'expenses': return <Expenses apiUrl={API_URL} />;
       case 'issues': return <Issues apiUrl={API_URL} />;
       case 'reports': return <Reports apiUrl={API_URL} />;
@@ -130,7 +128,6 @@ function App() {
           { id: 'customers', icon: '👥', label: 'Tenants' },
           { id: 'rooms', icon: '🛏️', label: 'Rooms' },
           { id: 'payments', icon: '💰', label: 'Payments' },
-          { id: 'electricity', icon: '⚡', label: 'Electricity' },
           { id: 'expenses', icon: '📤', label: 'Expenses' },
           { id: 'issues', icon: '🎫', label: 'Issues' },
           { id: 'reports', icon: '📊', label: 'Reports' },

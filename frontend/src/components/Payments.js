@@ -122,18 +122,6 @@ function Payments({ apiUrl }) {
     axios.post(`${apiUrl}/api/payments/${payment.id}/reminded`).then(fetchReminders).catch(() => {});
   };
 
-  const generateMonthlyRent = async () => {
-    const month = form.month;
-    const year = form.year;
-    if (window.confirm(`Generate rent for ${month} ${year} for all active tenants?`)) {
-      try {
-        const res = await axios.post(`${apiUrl}/api/payments/generate-rent`, { month, year });
-        alert(res.data.message);
-        fetchPayments();
-      } catch (err) { alert('Error generating rent'); }
-    }
-  };
-
   const filteredPayments = payments.filter(p => {
     if (filter === 'All') return true;
     if (filter === 'Paid') return p.status === 'Paid';
@@ -165,13 +153,6 @@ function Payments({ apiUrl }) {
           <span>Pending</span>
           <strong>₹{totalPending}</strong>
         </div>
-      </div>
-
-      {/* Action Buttons */}
-      <div style={{display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap'}}>
-        <button className="btn btn-secondary" onClick={generateMonthlyRent}>
-          🔄 Generate Monthly Rent
-        </button>
       </div>
 
       {showForm && (
