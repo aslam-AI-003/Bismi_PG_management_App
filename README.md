@@ -240,3 +240,8 @@ No migration needed.
 - Each row shows **Draft**, **Not seen** or **Seen** (the tenant opened the app since the bill was saved or changed). **Remind** sends a personal WhatsApp to one tenant.
 - One payment screenshot covers all of a tenant's open bills (rent + EB). Marking one **Paid** or **Unpaid** in Payments → Review applies to every bill with that screenshot.
 - Bills made anywhere else (Payments → Add, checkout) are visible to the tenant immediately. Drafts are left out of reminders and the defaulters list.
+
+### Payment details & UPI QR (v4.0)
+- **Payment Details** (sidebar): the owner sets the UPI ID, payment phone, WhatsApp number, hostel name and address. No code change needed. Saving checks the UPI ID format and keeps only digits in phone numbers.
+- Tenants see a **QR code** with the bill amount already filled in, the UPI ID with a Copy button, and a Pay button for phones. The QR is generated from the UPI ID, so there is no image to upload. The preview on the settings page lets the owner scan it with their own phone to confirm the account.
+- The old built-in UPI ID is gone from the code. WhatsApp reminders and bill messages read the saved details.

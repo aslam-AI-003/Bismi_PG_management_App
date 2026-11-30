@@ -1037,8 +1037,28 @@ app.get('/api/settings', asyncHandler(async (req, res) => {
   res.json(settingsObj);
 }));
 
+const UPI_ID = /^[a-zA-Z0-9.\-_]{2,100}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
+
 app.put('/api/settings', asyncHandler(async (req, res) => {
   const updates = req.body || {};
+  // Payment details end up in QR codes and WhatsApp messages: reject bad values early
+  if ('upi_id' in updates && updates.upi_id !== '' && !UPI_ID.test(String(updates.upi_id).trim())) {
+    return res.status(400).json({ error: 'UPI ID looks wrong. Example: name@oksbi' });
+  }
+  for (const k of ['payment_phone', 'owner_phone']) {
+    if (k in updates && updates[k] !== '' && auth.digitsOnly(updates[k]).slice(-10).length !== 10) {
+      return res.status(400).json({ error: 'Phone number must have 10 digits' });
+    }
+  }
+  if ('hostel_name' in updates && String(updates.hostel_name).trim().length === 0) {
+    return res.status(400).json({ error: 'Hostel name cannot be empty' });
+  }
+  for (const k of Object.keys(updates)) {
+    if (typeof updates[k] === 'string') updates[k] = updates[k].trim().slice(0, 200);
+  }
+  for (const k of ['payment_phone', 'owner_phone']) {
+    if (updates[k]) updates[k] = auth.digitsOnly(updates[k]).slice(-10); // digits only: used in wa.me links
+  }
   for (const [key, value] of Object.entries(updates)) {
     if (isSecretSetting(key)) continue; // admin credentials are managed via /api/admin/change-password
     await supabase.from('settings').upsert({ key, value }, { onConflict: 'key' });
@@ -1098,9 +1118,9 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
     payments: payments || [],
     hostel: {
       name: settingsObj.hostel_name || "BISMI MEN'S PLAZA",
-      upi_id: settingsObj.upi_id || '9894092449@jupiteraxis',
-      payment_phone: settingsObj.payment_phone || '9894092449',
-      owner_phone: settingsObj.owner_phone || '9894092449'
+      upi_id: settingsObj.upi_id || '',
+      payment_phone: settingsObj.payment_phone || '',
+      owner_phone: settingsObj.owner_phone || settingsObj.payment_phone || ''
     }
   });
 }));

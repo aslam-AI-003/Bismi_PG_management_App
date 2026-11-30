@@ -13,6 +13,7 @@ function Customers({ apiUrl, onViewProfile }) {
   const [filter, setFilter] = useState('Active');
   const [idProofFile, setIdProofFile] = useState(null);
   const [showCheckout, setShowCheckout] = useState(false);
+  const [settings, setSettings] = useState({});
   const [settlement, setSettlement] = useState(null);
   const [form, setForm] = useState({
     name: '', phone: '', email: '', emergency_contact: '', emergency_name: '',
@@ -21,7 +22,10 @@ function Customers({ apiUrl, onViewProfile }) {
     security_deposit: 0, monthly_rent: 0, notes: ''
   });
 
-  useEffect(() => { fetchCustomers(); fetchVacantBeds(); fetchRooms(); }, []);
+  useEffect(() => {
+    fetchCustomers(); fetchVacantBeds(); fetchRooms();
+    axios.get(`${apiUrl}/api/settings`).then(res => setSettings(res.data)).catch(() => {});
+  }, []);
 
   const fetchCustomers = async () => {
     try {
@@ -132,7 +136,7 @@ function Customers({ apiUrl, onViewProfile }) {
   };
 
   const sendWhatsAppReminder = (customer) => {
-    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: ${settings.upi_id || ''}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     const cleanPhone = customer.phone.replace(/\D/g, '');
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
   };

@@ -5,6 +5,7 @@ function Payments({ apiUrl }) {
   const [payments, setPayments] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [reminders, setReminders] = useState([]);
+  const [settings, setSettings] = useState({});
   const [reminderError, setReminderError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [filter, setFilter] = useState('All');
@@ -15,7 +16,10 @@ function Payments({ apiUrl }) {
     year: new Date().getFullYear(), status: 'Paid', notes: ''
   });
 
-  useEffect(() => { fetchPayments(); fetchCustomers(); fetchReminders(); }, []);
+  useEffect(() => {
+    fetchPayments(); fetchCustomers(); fetchReminders();
+    axios.get(`${apiUrl}/api/settings`).then(res => setSettings(res.data)).catch(() => {});
+  }, []);
 
   const fetchPayments = async () => {
     try {
@@ -115,7 +119,7 @@ function Payments({ apiUrl }) {
     const rent = rentMatch ? rentMatch[1] : payment.amount;
     const eb = ebMatch ? ebMatch[1] : '0';
     
-    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${settings.upi_id || ''}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     
     const cleanPhone = payment.customer_phone?.replace(/\D/g, '') || '';
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');

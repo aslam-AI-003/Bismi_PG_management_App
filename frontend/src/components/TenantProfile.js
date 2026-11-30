@@ -42,8 +42,8 @@ function TenantProfile({ apiUrl, tenantId, onBack }) {
   };
 
   const getUPIPaymentLink = (amount) => {
-    const upiId = data.hostel.upi_id || '9894092449@jupiteraxis';
-    const name = encodeURIComponent("BISMI MENS PLAZA");
+    const upiId = data.hostel.upi_id;
+    const name = encodeURIComponent(data.hostel.name || '');
     return `upi://pay?pa=${upiId}&pn=${name}&am=${amount}&cu=INR&tn=Rent Payment - ${data.tenant.name}`;
   };
 

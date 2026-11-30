@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import ChangePassword from './ChangePassword';
+import UpiPay from './UpiPay';
 import { compressImage, MAX_UPLOAD_BYTES } from '../imageUtils';
 import { printPaymentReceipt } from '../receipt';
 
@@ -328,11 +329,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <p><strong>UPI ID:</strong> {profile.hostel.upi_id}</p>
               <p><strong>Phone:</strong> {profile.hostel.payment_phone}</p>
               {dueInfo.dateText && <p><strong>Due Date:</strong> {dueInfo.dateText}</p>}
-              {pendingTotal > 0 && (
-              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${pendingTotal}&cu=INR`} className="btn btn-pay btn-full" style={{marginTop:'10px'}}>
-                💳 Pay ₹{pendingTotal} via UPI
-              </a>
-              )}
+              {pendingTotal > 0 && <UpiPay upiId={profile.hostel.upi_id} name={profile.hostel.name} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
               {currentMonthPayment?.status === 'Under Review' ? (
                 <p style={{marginTop: '10px', padding: '8px', background: '#e3f2fd', borderRadius: '6px', fontSize: '13px'}}>
                   🔎 Screenshot received. Waiting for admin to confirm your payment.
@@ -425,11 +422,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <h3 className="section-title">💳 Pay Now</h3>
               <p>UPI: <strong>{profile.hostel.upi_id}</strong></p>
               <p>Phone: <strong>{profile.hostel.payment_phone}</strong></p>
-              {pendingTotal > 0 && (
-              <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${pendingTotal}&cu=INR`} className="btn btn-pay btn-full">
-                💳 Pay ₹{pendingTotal} via UPI
-              </a>
-              )}
+              {pendingTotal > 0 && <UpiPay upiId={profile.hostel.upi_id} name={profile.hostel.name} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
               <a href={`https://wa.me/91${profile.hostel.payment_phone}?text=${encodeURIComponent(`Hi, I have paid ₹${pendingTotal || monthTotals.total} for BISMI MEN'S PLAZA.\nName: ${tenant.name}\nRoom: ${tenant.room_number}\nMonth: ${currentMonth} ${currentYear}`)}`} 
                  className="btn btn-whatsapp btn-full" target="_blank" rel="noreferrer" style={{marginTop: '8px'}}>
                 📱 Notify Payment via WhatsApp
