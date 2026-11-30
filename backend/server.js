@@ -1,12 +1,15 @@
 // Bismi PG Backend v3.0 - Supabase PostgreSQL + Production Ready
+try { require('dotenv').config(); } catch (e) { /* dotenv optional in production */ }
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
-const { v4: uuidv4 } = require('uuid');
+const auth = require('./auth');
+const { signFields, saveFile } = require('./storage');
 
 const app = express();
+app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
 const PORT = process.env.PORT || 3001;
 
 // ==================== MIDDLEWARE ====================
@@ -19,18 +22,15 @@ const allowedOrigins = [
   'http://localhost:3000',
   'https://bismi-pg-app.vercel.app',
   'https://bismi-pg-management-app.vercel.app',
-  process.env.FRONTEND_URL
+  ...(process.env.FRONTEND_URL || '').split(',').map(u => u.trim().replace(/\/$/, ''))
 ].filter(Boolean);
 
 app.use(cors({
   origin: function(origin, callback) {
-    if (!origin || allowedOrigins.some(o => origin.startsWith(o.replace(/\/$/, '')))) {
-      callback(null, true);
-    } else {
-      callback(null, true); // Allow all in development, restrict in production if needed
-    }
-  },
-  credentials: true
+    // No Origin header = same-origin or non-browser request (curl, cron)
+    if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ''))) return callback(null, true);
+    callback(null, false);
+  }
 }));
 
 app.use(express.json({ limit: '10mb' }));
@@ -54,16 +54,21 @@ app.use('/api/', apiLimiter);
 app.use('/api/admin/login', authLimiter);
 app.use('/api/tenant/login', authLimiter);
 
+// Every /api route needs a valid token except the public ones listed in auth.js
+app.use('/api', auth.authGate);
+
 // File upload config (memory storage for Supabase upload)
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB max
+  limits: { fileSize: 4 * 1024 * 1024 }, // 4MB max (Vercel request limit is 4.5MB)
   fileFilter: (req, file, cb) => {
     const allowed = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
     if (allowed.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error('Only images (JPEG, PNG, WebP) and PDF files are allowed'));
+      const err = new Error('Only images (JPEG, PNG, WebP) and PDF files are allowed');
+      err.status = 400;
+      cb(err);
     }
   }
 });
@@ -76,23 +81,15 @@ const asyncHandler = (fn) => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
 };
 
-// Global error handler
-app.use((err, req, res, next) => {
-  console.error('❌ Error:', err.message);
-  
-  if (err instanceof multer.MulterError) {
-    if (err.code === 'LIMIT_FILE_SIZE') {
-      return res.status(400).json({ error: 'File too large. Maximum 5MB allowed.' });
-    }
-    return res.status(400).json({ error: err.message });
-  }
-  
-  res.status(err.status || 500).json({
-    error: process.env.NODE_ENV === 'production' 
-      ? 'Internal server error' 
-      : err.message
-  });
-});
+const FILE_FIELDS = ['photo', 'id_proof_photo', 'aadhaar_photo'];
+
+// Remove secrets from a customer row and swap stored files for signed URLs.
+async function publicCustomers(rows) {
+  const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+  list.forEach(c => { delete c.password_hash; });
+  await signFields(list, FILE_FIELDS);
+  return rows;
+}
 
 // ==================== DASHBOARD ====================
 app.get('/api/dashboard', asyncHandler(async (req, res) => {
@@ -132,7 +129,7 @@ app.get('/api/dashboard', asyncHandler(async (req, res) => {
   const { data: pendingPaymentsData } = await supabase
     .from('payments')
     .select('amount')
-    .eq('status', 'Pending');
+    .in('status', ['Pending', 'Under Review']);
   const pendingPayments = pendingPaymentsData?.reduce((sum, p) => sum + Number(p.amount), 0) || 0;
 
   res.json({
@@ -270,6 +267,7 @@ app.get('/api/customers', asyncHandler(async (req, res) => {
     beds: undefined
   }));
 
+  await publicCustomers(customers);
   res.json(customers);
 }));
 
@@ -288,23 +286,27 @@ app.get('/api/customers/:id', asyncHandler(async (req, res) => {
     .eq('customer_id', req.params.id)
     .order('created_at', { ascending: false });
 
-  res.json({
+  await signFields(payments || [], ['proof_url']);
+  const result = {
     ...customer,
     room_number: customer.rooms?.room_number || null,
     bed_number: customer.beds?.bed_number || null,
     rooms: undefined,
     beds: undefined,
     payments: payments || []
-  });
+  };
+  await publicCustomers(result);
+  res.json(result);
 }));
 
 app.post('/api/customers', asyncHandler(async (req, res) => {
   const { name, phone, email, emergency_contact, emergency_name, aadhaar_number, address, room_id, bed_id, check_in_date, security_deposit, monthly_rent, notes } = req.body;
   
+  const password_hash = await auth.hashPassword(auth.defaultTenantPassword(phone));
   const { data: customer, error } = await supabase
     .from('customers')
     .insert({
-      name, phone, email, emergency_contact, emergency_name, aadhaar_number, address,
+      name, phone, email, emergency_contact, emergency_name, aadhaar_number, address, password_hash,
       room_id: room_id || null,
       bed_id: bed_id || null,
       check_in_date, security_deposit: security_deposit || 0, monthly_rent: monthly_rent || 0, notes
@@ -324,8 +326,25 @@ app.post('/api/customers', asyncHandler(async (req, res) => {
 }));
 
 app.put('/api/customers/:id', asyncHandler(async (req, res) => {
+  auth.assertSelfOrAdmin(req, req.params.id);
   const { name, phone, email, emergency_contact, emergency_name, aadhaar_number, address, room_id, bed_id, monthly_rent, security_deposit, notes, status } = req.body;
-  
+
+  // Tenants may only edit their own contact details
+  if (req.user.role === 'tenant') {
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (phone !== undefined) updateData.phone = phone;
+    if (email !== undefined) updateData.email = email;
+    if (emergency_contact !== undefined) updateData.emergency_contact = emergency_contact;
+    if (emergency_name !== undefined) updateData.emergency_name = emergency_name;
+    if (address !== undefined) updateData.address = address;
+    if (Object.keys(updateData).length > 0) {
+      const { error } = await supabase.from('customers').update(updateData).eq('id', req.params.id);
+      if (error) throw error;
+    }
+    return res.json({ message: 'Profile updated successfully' });
+  }
+
   // If checking out
   if (status === 'Vacated') {
     const { data: customer } = await supabase.from('customers').select('*').eq('id', req.params.id).single();
@@ -392,6 +411,7 @@ app.get('/api/payments', asyncHandler(async (req, res) => {
     customers: undefined
   }));
 
+  await signFields(payments, ['proof_url']);
   res.json(payments);
 }));
 
@@ -429,6 +449,67 @@ app.delete('/api/payments/:id', asyncHandler(async (req, res) => {
   const { error } = await supabase.from('payments').delete().eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Payment deleted successfully' });
+}));
+
+// ---------- Payment proof (tenant uploads UPI screenshot, admin marks Paid / Unpaid) ----------
+const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+// Tenant: attach a screenshot to a bill. With no payment_id, uses this month's unpaid bill, or creates one.
+app.post('/api/payments/proof', upload.single('proof'), asyncHandler(async (req, res) => {
+  if (req.user.role !== 'tenant') return res.status(403).json({ error: 'Only tenants can submit payment proof' });
+  if (!req.file) return res.status(400).json({ error: 'Please attach the payment screenshot' });
+
+  const { data: customer } = await supabase.from('customers').select('id, monthly_rent').eq('id', req.user.id).maybeSingle();
+  if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+
+  const now = new Date();
+  const month = MONTH_NAMES[now.getMonth()];
+  const year = now.getFullYear();
+
+  let payment = null;
+  if (req.body.payment_id) {
+    const { data } = await supabase.from('payments').select('*').eq('id', req.body.payment_id).eq('customer_id', customer.id).maybeSingle();
+    if (!data) return res.status(404).json({ error: 'Bill not found' });
+    payment = data;
+  } else {
+    const { data } = await supabase.from('payments').select('*')
+      .eq('customer_id', customer.id).eq('month', month).eq('year', year).neq('status', 'Paid')
+      .order('created_at', { ascending: false }).limit(1);
+    payment = data && data[0];
+  }
+  if (payment && payment.status === 'Paid') return res.status(400).json({ error: 'This bill is already paid' });
+
+  const path = await saveFile(`payment-proofs/${customer.id}`, req.file);
+  const proofFields = { proof_url: path, proof_uploaded_at: new Date().toISOString(), status: 'Under Review', payment_method: 'UPI' };
+
+  if (payment) {
+    const { error } = await supabase.from('payments').update(proofFields).eq('id', payment.id);
+    if (error) throw error;
+    return res.json({ id: payment.id, message: 'Screenshot submitted. Waiting for admin confirmation.' });
+  }
+
+  const amount = Number(req.body.amount) > 0 ? Number(req.body.amount) : Number(customer.monthly_rent) || 0;
+  const { data: created, error } = await supabase.from('payments').insert({
+    customer_id: customer.id, amount, payment_type: 'Rent', month, year,
+    invoice_number: 'INV-' + Date.now() + '-' + customer.id, ...proofFields
+  }).select().single();
+  if (error) throw error;
+  res.json({ id: created.id, message: 'Screenshot submitted. Waiting for admin confirmation.' });
+}));
+
+// Admin: confirm or reject a payment after checking the screenshot
+app.post('/api/payments/:id/review', asyncHandler(async (req, res) => {
+  const { action } = req.body || {};
+  if (!['paid', 'unpaid'].includes(action)) return res.status(400).json({ error: 'action must be "paid" or "unpaid"' });
+
+  const update = action === 'paid'
+    ? { status: 'Paid', payment_date: new Date().toISOString().split('T')[0], reviewed_at: new Date().toISOString() }
+    : { status: 'Pending', proof_url: null, proof_uploaded_at: null, reviewed_at: new Date().toISOString() };
+
+  const { data, error } = await supabase.from('payments').update(update).eq('id', req.params.id).select();
+  if (error) throw error;
+  if (!data || data.length === 0) return res.status(404).json({ error: 'Payment not found' });
+  res.json({ message: action === 'paid' ? 'Marked as Paid' : 'Marked as Unpaid' });
 }));
 
 // Generate monthly rent for all active customers
@@ -578,82 +659,49 @@ app.get('/api/expenses/summary/:year/:month', asyncHandler(async (req, res) => {
 }));
 
 // ==================== SETTINGS ====================
+const isSecretSetting = (key) => key.startsWith('admin_');
+
 app.get('/api/settings', asyncHandler(async (req, res) => {
   const { data, error } = await supabase.from('settings').select('*');
   if (error) throw error;
   
   const settingsObj = {};
-  (data || []).forEach(s => { settingsObj[s.key] = s.value; });
+  (data || []).forEach(s => { if (!isSecretSetting(s.key)) settingsObj[s.key] = s.value; });
   res.json(settingsObj);
 }));
 
 app.put('/api/settings', asyncHandler(async (req, res) => {
-  const updates = req.body;
+  const updates = req.body || {};
   for (const [key, value] of Object.entries(updates)) {
+    if (isSecretSetting(key)) continue; // admin credentials are managed via /api/admin/change-password
     await supabase.from('settings').upsert({ key, value }, { onConflict: 'key' });
   }
   res.json({ message: 'Settings updated successfully' });
 }));
 
-// ==================== FILE UPLOAD (Supabase Storage) ====================
-app.post('/api/customers/:id/upload-id', upload.single('id_proof'), asyncHandler(async (req, res) => {
+// ==================== FILE UPLOAD (Supabase Storage, private) ====================
+async function uploadCustomerFile(req, res, folder, column, okMessage) {
+  auth.assertSelfOrAdmin(req, req.params.id);
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  
-  const fileExt = req.file.originalname.split('.').pop();
-  const fileName = `id-proofs/${req.params.id}/${uuidv4()}.${fileExt}`;
-  
-  // Upload to Supabase Storage
-  const { data: uploadData, error: uploadError } = await supabase.storage
-    .from('uploads')
-    .upload(fileName, req.file.buffer, {
-      contentType: req.file.mimetype,
-      upsert: true
-    });
-  
-  if (uploadError) throw uploadError;
-  
-  // Get public URL
-  const { data: urlData } = supabase.storage.from('uploads').getPublicUrl(fileName);
-  const publicUrl = urlData.publicUrl;
-  
-  // Update customer record
-  await supabase.from('customers').update({ id_proof_photo: publicUrl }).eq('id', req.params.id);
-  
-  res.json({ message: 'ID proof uploaded successfully', filename: publicUrl, url: publicUrl });
-}));
+
+  const path = await saveFile(`${folder}/${req.params.id}`, req.file);
+  const { error } = await supabase.from('customers').update({ [column]: path }).eq('id', req.params.id);
+  if (error) throw error;
+
+  const [signed] = await signFields([{ url: path }], ['url']);
+  res.json({ message: okMessage, url: signed.url });
+}
+
+app.post('/api/customers/:id/upload-id', upload.single('id_proof'), asyncHandler((req, res) =>
+  uploadCustomerFile(req, res, 'id-proofs', 'id_proof_photo', 'ID proof uploaded successfully')));
 
 // Profile Photo Upload
-app.post('/api/customers/:id/upload-photo', upload.single('id_proof'), asyncHandler(async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  
-  const fileExt = req.file.originalname.split('.').pop();
-  const fileName = `photos/${req.params.id}/${uuidv4()}.${fileExt}`;
-  
-  const { data: uploadData, error: uploadError } = await supabase.storage
-    .from('uploads')
-    .upload(fileName, req.file.buffer, {
-      contentType: req.file.mimetype,
-      upsert: true
-    });
-  
-  if (uploadError) throw uploadError;
-  
-  const { data: urlData } = supabase.storage.from('uploads').getPublicUrl(fileName);
-  const publicUrl = urlData.publicUrl;
-  
-  await supabase.from('customers').update({ photo: publicUrl }).eq('id', req.params.id);
-  
-  res.json({ message: 'Profile photo uploaded successfully', url: publicUrl });
-}));
-
-// Serve uploaded files (redirect to Supabase Storage URL)
-app.get('/uploads/:filename', (req, res) => {
-  const { data } = supabase.storage.from('uploads').getPublicUrl(`id-proofs/${req.params.filename}`);
-  res.redirect(data.publicUrl);
-});
+app.post('/api/customers/:id/upload-photo', upload.single('id_proof'), asyncHandler((req, res) =>
+  uploadCustomerFile(req, res, 'photos', 'photo', 'Profile photo uploaded successfully')));
 
 // ==================== TENANT PROFILE (Public Shareable) ====================
 app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
+  auth.assertSelfOrAdmin(req, req.params.id);
   const { data: customer, error } = await supabase
     .from('customers')
     .select('*, rooms(room_number), beds(bed_number)')
@@ -664,22 +712,26 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
 
   const { data: payments } = await supabase
     .from('payments')
-    .select('id, amount, payment_type, payment_method, payment_date, month, year, status, invoice_number, notes')
+    .select('id, amount, payment_type, payment_method, payment_date, month, year, status, invoice_number, notes, proof_url, proof_uploaded_at')
     .eq('customer_id', req.params.id)
     .order('created_at', { ascending: false });
+  await signFields(payments || [], ['proof_url']);
 
   const { data: settingsData } = await supabase.from('settings').select('*');
   const settingsObj = {};
   (settingsData || []).forEach(s => { settingsObj[s.key] = s.value; });
 
+  const tenantOut = {
+    ...customer,
+    room_number: customer.rooms?.room_number || null,
+    bed_number: customer.beds?.bed_number || null,
+    rooms: undefined,
+    beds: undefined
+  };
+  await publicCustomers(tenantOut);
+
   res.json({
-    tenant: {
-      ...customer,
-      room_number: customer.rooms?.room_number || null,
-      bed_number: customer.beds?.bed_number || null,
-      rooms: undefined,
-      beds: undefined
-    },
+    tenant: tenantOut,
     payments: payments || [],
     hostel: {
       name: settingsObj.hostel_name || "BISMI MEN'S PLAZA",
@@ -719,54 +771,143 @@ app.get('/api/whatsapp/:phone/:message', (req, res) => {
   res.json({ link: waLink });
 });
 
-// ==================== AUTH - ADMIN LOGIN ====================
+// ==================== AUTH - ADMIN ====================
+const LOGIN_FAILED = { error: 'Invalid credentials' };
+const LOCKED = { error: 'Too many failed attempts. Try again in 15 minutes.' };
+
 app.post('/api/admin/login', asyncHandler(async (req, res) => {
-  const { username, password } = req.body;
-  
-  // Check settings for admin credentials, fallback to defaults
-  const { data: settingsData } = await supabase.from('settings').select('*');
-  const settings = {};
-  (settingsData || []).forEach(s => { settings[s.key] = s.value; });
-  
-  const adminUser = settings.admin_username || 'admin';
-  const adminPass = settings.admin_password || 'bismi2024';
-  
-  if (username === adminUser && password === adminPass) {
-    res.json({ success: true, role: 'admin', token: 'admin-' + Date.now() });
-  } else {
-    res.status(401).json({ error: 'Invalid credentials' });
-  }
+  const username = String(req.body?.username || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const key = `admin:${username}`;
+  if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+  if (await auth.isLocked(key)) return res.status(429).json(LOCKED);
+  await adminReady;
+
+  const { data: admin, error } = await supabase.from('admins').select('*').eq('username', username).maybeSingle();
+  if (error) throw error;
+
+  const ok = admin && await auth.verifyPassword(password, admin.password_hash);
+  if (!ok) { await auth.recordFail(key); return res.status(401).json(LOGIN_FAILED); }
+
+  await auth.clearFails(key);
+  const token = auth.signToken({ role: 'admin', id: admin.id, mustChangePassword: admin.must_change_password });
+  res.json({ success: true, role: 'admin', token, must_change_password: admin.must_change_password });
 }));
 
-// ==================== AUTH - TENANT LOGIN ====================
+app.post('/api/admin/change-password', asyncHandler(async (req, res) => {
+  const { current_password, new_password } = req.body || {};
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Not allowed' });
+  if (!new_password || String(new_password).length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters' });
+  }
+  const { data: admin } = await supabase.from('admins').select('*').eq('id', req.user.id).maybeSingle();
+  if (!admin || !(await auth.verifyPassword(current_password || '', admin.password_hash))) {
+    return res.status(401).json({ error: 'Current password is incorrect' });
+  }
+  if (current_password === new_password) {
+    return res.status(400).json({ error: 'New password must be different' });
+  }
+  const password_hash = await auth.hashPassword(new_password);
+  const { error } = await supabase.from('admins').update({ password_hash, must_change_password: false }).eq('id', admin.id);
+  if (error) throw error;
+  const token = auth.signToken({ role: 'admin', id: admin.id, mustChangePassword: false });
+  res.json({ success: true, token, message: 'Password changed successfully' });
+}));
+
+// First start: create the admin account from the old settings values (or defaults) and remove the plain-text password.
+async function ensureAdmin() {
+  const { data: existing, error } = await supabase.from('admins').select('id').limit(1);
+  if (error) {
+    console.error('❌ "admins" table missing or unreadable. Run backend/migrations/001_auth_and_payment_proof.sql in Supabase SQL Editor.');
+    return;
+  }
+  const { data: rows } = await supabase.from('settings').select('key, value').in('key', ['admin_username', 'admin_password']);
+  const legacy = {};
+  (rows || []).forEach(r => { legacy[r.key] = r.value; });
+
+  if (!existing || existing.length === 0) {
+    const username = String(legacy.admin_username || 'admin').trim().toLowerCase();
+    const password = legacy.admin_password || 'bismi2024';
+    const usedDefault = !legacy.admin_password || legacy.admin_password === 'bismi2024';
+    const password_hash = await auth.hashPassword(password);
+    const { error: insErr } = await supabase.from('admins').insert({ username, password_hash, must_change_password: usedDefault });
+    if (insErr) { console.error('❌ Could not create admin:', insErr.message); return; }
+    console.log(`🔐 Admin account "${username}" created${usedDefault ? ' (default password, change required at first login)' : ''}`);
+  }
+  if (rows && rows.length > 0) {
+    await supabase.from('settings').delete().in('key', ['admin_username', 'admin_password']);
+    console.log('🧹 Removed plain-text admin credentials from settings table');
+  }
+}
+
+// ==================== AUTH - TENANT ====================
+// Login = phone number + password. Initial password = last 4 digits of the phone number.
+const sanitizeTenantRow = (c) => {
+  const out = { ...c, room_number: c.rooms?.room_number || null, bed_number: c.beds?.bed_number || null, rooms: undefined, beds: undefined };
+  return out;
+};
+
+async function checkTenantPassword(customer, password) {
+  if (customer.password_hash) return auth.verifyPassword(password, customer.password_hash);
+  // No hash yet (tenant created before this update): accept last 4 digits, then store the hash.
+  if (password === auth.defaultTenantPassword(customer.phone)) {
+    const hash = await auth.hashPassword(password);
+    await supabase.from('customers').update({ password_hash: hash }).eq('id', customer.id);
+    return true;
+  }
+  return false;
+}
+
 app.post('/api/tenant/login', asyncHandler(async (req, res) => {
-  const { username, password } = req.body;
-  
-  // Tenant login: username = name (case-insensitive), password = phone number
-  const { data: customers } = await supabase
+  const phone = auth.digitsOnly(req.body?.phone || req.body?.username).slice(-10);
+  const password = String(req.body?.password || '');
+  if (phone.length < 10 || !password) return res.status(400).json({ error: 'Enter 10 digit phone number and password' });
+  const key = `tenant:${phone}`;
+  if (await auth.isLocked(key)) return res.status(429).json(LOCKED);
+
+  const { data: candidates, error } = await supabase
     .from('customers')
     .select('*, rooms(room_number), beds(bed_number)')
-    .ilike('name', username)
-    .eq('phone', password)
-    .eq('status', 'Active')
-    .limit(1);
-  
-  if (customers && customers.length > 0) {
-    const customer = customers[0];
-    res.json({
-      success: true,
-      role: 'tenant',
-      tenant: {
-        ...customer,
-        room_number: customer.rooms?.room_number || null,
-        bed_number: customer.beds?.bed_number || null,
-        rooms: undefined,
-        beds: undefined
-      }
-    });
-  } else {
-    res.status(401).json({ error: 'Invalid name or phone number' });
+    .eq('status', 'Active');
+  if (error) throw error;
+
+  const matches = (candidates || []).filter(c => auth.digitsOnly(c.phone).slice(-10) === phone);
+  let customer = null;
+  for (const c of matches) {
+    if (await checkTenantPassword(c, password)) { customer = c; break; }
   }
+  if (!customer) { await auth.recordFail(key); return res.status(401).json({ error: 'Invalid phone number or password' }); }
+
+  await auth.clearFails(key);
+  const tenant = sanitizeTenantRow(customer);
+  await publicCustomers(tenant);
+  res.json({ success: true, role: 'tenant', token: auth.signToken({ role: 'tenant', id: customer.id }), tenant });
+}));
+
+app.post('/api/tenant/change-password', asyncHandler(async (req, res) => {
+  if (req.user.role !== 'tenant') return res.status(403).json({ error: 'Not allowed' });
+  const { current_password, new_password } = req.body || {};
+  if (!new_password || String(new_password).length < 4) {
+    return res.status(400).json({ error: 'New password must be at least 4 characters' });
+  }
+  const { data: customer } = await supabase.from('customers').select('id, phone, password_hash').eq('id', req.user.id).maybeSingle();
+  if (!customer || !(await checkTenantPassword(customer, String(current_password || '')))) {
+    return res.status(401).json({ error: 'Current password is incorrect' });
+  }
+  const password_hash = await auth.hashPassword(new_password);
+  const { error } = await supabase.from('customers').update({ password_hash }).eq('id', customer.id);
+  if (error) throw error;
+  res.json({ message: 'Password changed successfully' });
+}));
+
+// Admin resets a tenant's password back to the last 4 digits of their phone
+app.post('/api/customers/:id/reset-password', asyncHandler(async (req, res) => {
+  const { data: customer } = await supabase.from('customers').select('id, phone').eq('id', req.params.id).maybeSingle();
+  if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+  const password_hash = await auth.hashPassword(auth.defaultTenantPassword(customer.phone));
+  const { error } = await supabase.from('customers').update({ password_hash }).eq('id', customer.id);
+  if (error) throw error;
+  res.json({ message: 'Password reset to last 4 digits of phone number' });
 }));
 
 // ==================== ISSUES / COMPLAINTS ====================
@@ -790,6 +931,7 @@ app.get('/api/issues', asyncHandler(async (req, res) => {
 }));
 
 app.get('/api/issues/tenant/:customerId', asyncHandler(async (req, res) => {
+  auth.assertSelfOrAdmin(req, req.params.customerId);
   const { data, error } = await supabase
     .from('issues')
     .select('*')
@@ -801,7 +943,9 @@ app.get('/api/issues/tenant/:customerId', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/issues', asyncHandler(async (req, res) => {
-  const { customer_id, title, description, category, priority } = req.body;
+  const { title, description, category, priority } = req.body;
+  // A tenant can only raise issues for themselves
+  const customer_id = req.user.role === 'tenant' ? req.user.id : req.body.customer_id;
   
   const { data, error } = await supabase
     .from('issues')
@@ -875,7 +1019,7 @@ app.get('/api/reports/monthly/:year/:month', asyncHandler(async (req, res) => {
     .select('amount')
     .eq('month', monthName)
     .eq('year', yearNum)
-    .eq('status', 'Pending');
+    .in('status', ['Pending', 'Under Review']);
   const rentPending = pendingData?.reduce((sum, p) => sum + Number(p.amount), 0) || 0;
 
   // Expenses
@@ -968,7 +1112,7 @@ app.post('/api/reminders/send-pending', asyncHandler(async (req, res) => {
     const rent = rentMatch ? rentMatch[1] : payment.amount;
     const eb = ebMatch ? ebMatch[1] : '0';
 
-    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year} - Payment Reminder\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPlease pay at your earliest.\nThank you! 🙏\n\n- BISMI MEN'S PLAZA`;
+    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!\n\n- BISMI MEN'S PLAZA`;
 
     const cleanPhone = phone.replace(/\D/g, '');
     const waLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`;
@@ -1014,7 +1158,7 @@ app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
     const rent = rentMatch ? rentMatch[1] : payment.amount;
     const eb = ebMatch ? ebMatch[1] : '0';
 
-    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year} - Payment Reminder\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPlease pay at your earliest.\nThank you! 🙏`;
+    const message = `Hi ${name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
 
     return {
       payment_id: payment.id,
@@ -1059,18 +1203,34 @@ app.use((req, res) => {
 
 // ==================== GLOBAL ERROR HANDLER ====================
 app.use((err, req, res, next) => {
-  console.error('❌ Unhandled Error:', err);
+  console.error('❌ Error:', err.message);
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({ error: 'File too large. Maximum 4MB allowed.' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+
+  const status = err.status || 500;
+  if (status < 500) return res.status(status).json({ error: err.message });
   res.status(500).json({
     error: process.env.NODE_ENV === 'production' ? 'Something went wrong' : err.message
   });
 });
 
 // ==================== START SERVER ====================
-app.listen(PORT, () => {
-  console.log(`\n🏠 Bismi PG Management App v3.0`);
-  console.log(`📱 Developed by ASVEN Technology`);
-  console.log(`🗄️  Database: Supabase PostgreSQL`);
-  console.log(`🚀 Server running on http://localhost:${PORT}\n`);
-});
+// Runs once per server start / serverless cold start; the admin login waits for it.
+const adminReady = ensureAdmin().catch(e => console.error('❌ ensureAdmin failed:', e.message));
+
+// Local / VPS: start a server. On Vercel the app is exported and invoked per request (api/index.js).
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`\n🏠 Bismi PG Management App v3.0`);
+    console.log(`📱 Developed by ASVEN Technology`);
+    console.log(`🗄️  Database: Supabase PostgreSQL`);
+    console.log(`🚀 Server running on http://localhost:${PORT}\n`);
+  });
+}
 
 module.exports = app;

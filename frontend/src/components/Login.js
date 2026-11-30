@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import { setAuthToken } from '../auth';
 
 function Login({ apiUrl, onLogin }) {
   const [loginType, setLoginType] = useState(null);
@@ -17,13 +18,15 @@ function Login({ apiUrl, onLogin }) {
         const res = await axios.post(`${apiUrl}/api/admin/login`, { username, password });
         if (res.data.success) {
           localStorage.setItem('bismi_role', 'admin');
-          localStorage.setItem('bismi_token', res.data.token);
+          setAuthToken(res.data.token);
+          if (res.data.must_change_password) localStorage.setItem('bismi_must_change', '1');
           onLogin('admin', null);
         }
       } else {
-        const res = await axios.post(`${apiUrl}/api/tenant/login`, { username, password });
+        const res = await axios.post(`${apiUrl}/api/tenant/login`, { phone: username, password });
         if (res.data.success) {
           localStorage.setItem('bismi_role', 'tenant');
+          setAuthToken(res.data.token);
           localStorage.setItem('bismi_tenant', JSON.stringify(res.data.tenant));
           onLogin('tenant', res.data.tenant);
         }
@@ -67,18 +70,18 @@ function Login({ apiUrl, onLogin }) {
         <h2 className="login-role-title">{loginType === 'admin' ? '🔐 Admin Login' : '👤 Tenant Login'}</h2>
         <form className="login-form" onSubmit={handleLogin}>
           <div className="login-field">
-            <label>{loginType === 'admin' ? 'Username' : 'Your Name'}</label>
-            <input type="text" placeholder={loginType === 'admin' ? 'Enter username' : 'Enter your name'} value={username} onChange={e => setUsername(e.target.value)} required />
+            <label>{loginType === 'admin' ? 'Username' : 'Phone Number'}</label>
+            <input type={loginType === 'admin' ? 'text' : 'tel'} placeholder={loginType === 'admin' ? 'Enter username' : 'Enter phone number'} value={username} onChange={e => setUsername(e.target.value)} required />
           </div>
           <div className="login-field">
-            <label>{loginType === 'admin' ? 'Password' : 'Phone Number'}</label>
-            <input type={loginType === 'admin' ? 'password' : 'tel'} placeholder={loginType === 'admin' ? 'Enter password' : 'Enter phone number'} value={password} onChange={e => setPassword(e.target.value)} required />
+            <label>Password</label>
+            <input type="password" placeholder="Enter password" value={password} onChange={e => setPassword(e.target.value)} required />
           </div>
           {error && <div className="login-error">{error}</div>}
           <button type="submit" className="login-btn" disabled={loading}>{loading ? 'Logging in...' : 'Login'}</button>
         </form>
         <button className="login-back" onClick={() => { setLoginType(null); setError(''); }}>← Back</button>
-        {loginType === 'tenant' && <div className="login-help"><p>💡 Name = registered name | Password = phone number</p></div>}
+        {loginType === 'tenant' && <div className="login-help"><p>💡 First time? Password = last 4 digits of your phone number</p></div>}
         <div className="login-footer"><p>Developed by <strong>ASVEN Technology</strong></p></div>
       </div>
     </div>

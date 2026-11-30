@@ -1,5 +1,5 @@
 // Service Worker for Bismi PG Management App - ASVEN Technology
-const CACHE_NAME = 'bismi-pg-v1';
+const CACHE_NAME = 'bismi-pg-v2';
 const urlsToCache = [
   '/',
   '/index.html',

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { compressImage } from '../imageUtils';
 
 function Customers({ apiUrl, onViewProfile }) {
   const [customers, setCustomers] = useState([]);
@@ -54,7 +55,7 @@ function Customers({ apiUrl, onViewProfile }) {
       // Upload ID proof if selected
       if (idProofFile && res.data.id) {
         const formData = new FormData();
-        formData.append('id_proof', idProofFile);
+        formData.append('id_proof', await compressImage(idProofFile));
         formData.append('customer_id', res.data.id);
         await axios.post(`${apiUrl}/api/customers/${res.data.id}/upload-id`, formData, {
           headers: { 'Content-Type': 'multipart/form-data' }
@@ -79,8 +80,9 @@ function Customers({ apiUrl, onViewProfile }) {
     input.type = 'file';
     input.accept = 'image/*,.pdf';
     input.onchange = async (e) => {
-      const file = e.target.files[0];
-      if (file) {
+      const picked = e.target.files[0];
+      if (picked) {
+        const file = await compressImage(picked);
         const formData = new FormData();
         formData.append('id_proof', file);
         try {
@@ -89,7 +91,7 @@ function Customers({ apiUrl, onViewProfile }) {
           });
           alert('ID Proof uploaded successfully!');
           viewCustomer(customerId);
-        } catch (err) { alert('Upload failed'); }
+        } catch (err) { alert('Upload failed: ' + (err.response?.data?.error || err.message)); }
       }
     };
     input.click();
@@ -106,8 +108,16 @@ function Customers({ apiUrl, onViewProfile }) {
     }
   };
 
+  const resetTenantPassword = async (customer) => {
+    if (!window.confirm(`Reset ${customer.name}'s password to the last 4 digits of their phone number?`)) return;
+    try {
+      const res = await axios.post(`${apiUrl}/api/customers/${customer.id}/reset-password`);
+      alert(res.data.message);
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
   const sendWhatsAppReminder = (customer) => {
-    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nThis is a reminder for your monthly rent payment.\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPlease pay at your earliest convenience.\nThank you! 🙏`;
+    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     const cleanPhone = customer.phone.replace(/\D/g, '');
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
   };
@@ -167,6 +177,7 @@ function Customers({ apiUrl, onViewProfile }) {
           <p><strong>Status:</strong> <span className={`badge ${selectedCustomer.status === 'Active' ? 'badge-green' : 'badge-red'}`}>{selectedCustomer.status}</span></p>
           {selectedCustomer.notes && <p><strong>Notes:</strong> {selectedCustomer.notes}</p>}
           <button className="btn btn-primary" onClick={startEditCustomer} style={{marginTop: '12px'}}>✏️ Edit Tenant Details</button>
+          <button className="btn btn-secondary" onClick={() => resetTenantPassword(selectedCustomer)} style={{marginTop: '12px', marginLeft: '8px'}}>🔑 Reset Password</button>
         </div>
         ) : (
         <div className="form-card">

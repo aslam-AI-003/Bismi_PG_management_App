@@ -11,8 +11,10 @@ import Expenses from './components/Expenses';
 import Issues from './components/Issues';
 import Reports from './components/Reports';
 import TenantProfile from './components/TenantProfile';
+import ChangePassword from './components/ChangePassword';
+import { clearSession } from './auth';
 
-const API_URL = process.env.REACT_APP_API_URL || 'https://bismi-pg-backend.onrender.com';
+const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:3001';
 
 function App() {
   const [role, setRole] = useState(null);
@@ -20,11 +22,14 @@ function App() {
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewProfileId, setViewProfileId] = useState(null);
+  const [mustChange, setMustChange] = useState(false);
 
   useEffect(() => {
     const savedRole = localStorage.getItem('bismi_role');
+    if (!localStorage.getItem('bismi_token')) return;
     if (savedRole === 'admin') {
       setRole('admin');
+      setMustChange(localStorage.getItem('bismi_must_change') === '1');
     } else if (savedRole === 'tenant') {
       const savedTenant = localStorage.getItem('bismi_tenant');
       if (savedTenant) {
@@ -37,12 +42,12 @@ function App() {
   const handleLogin = (userRole, tenantData) => {
     setRole(userRole);
     setTenant(tenantData);
+    setMustChange(userRole === 'admin' && localStorage.getItem('bismi_must_change') === '1');
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('bismi_role');
-    localStorage.removeItem('bismi_token');
-    localStorage.removeItem('bismi_tenant');
+    clearSession();
+    setMustChange(false);
     setRole(null);
     setTenant(null);
     setCurrentPage('dashboard');
@@ -51,6 +56,11 @@ function App() {
   // Show Login if not logged in
   if (!role) {
     return <Login apiUrl={API_URL} onLogin={handleLogin} />;
+  }
+
+  // Admin must set a new password before using the app
+  if (role === 'admin' && mustChange) {
+    return <ChangePassword apiUrl={API_URL} role="admin" forced onDone={() => setMustChange(false)} />;
   }
 
   // Show Tenant Dashboard

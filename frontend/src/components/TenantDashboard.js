@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import ChangePassword from './ChangePassword';
+import { compressImage, MAX_UPLOAD_BYTES } from '../imageUtils';
 
 function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const [profile, setProfile] = useState(null);
@@ -9,6 +11,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const [editMode, setEditMode] = useState(false);
   const [editForm, setEditForm] = useState({});
   const [uploading, setUploading] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
   const [issueForm, setIssueForm] = useState({ title: '', description: '', category: 'General', priority: 'Normal' });
 
   useEffect(() => { fetchProfile(); fetchIssues(); }, []);
@@ -67,13 +70,15 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
     input.accept = 'image/*';
     input.capture = type === 'photo' ? 'user' : 'environment';
     input.onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      if (file.size > 5 * 1024 * 1024) {
-        alert('File too large! Max 5MB');
+      const picked = e.target.files[0];
+      if (!picked) return;
+      setUploading(true);
+      const file = await compressImage(picked);
+      if (file.size > MAX_UPLOAD_BYTES) {
+        alert('File too large! Max 4MB');
+        setUploading(false);
         return;
       }
-      setUploading(true);
       try {
         const formData = new FormData();
         formData.append('id_proof', file);
@@ -87,6 +92,34 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
         fetchProfile();
       } catch (err) { 
         alert('Upload failed: ' + (err.response?.data?.error || err.message)); 
+      }
+      setUploading(false);
+    };
+    input.click();
+  };
+
+  // Upload UPI payment screenshot. Admin then confirms it as Paid / Unpaid.
+  const uploadProof = (paymentId) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async (e) => {
+      const picked = e.target.files[0];
+      if (!picked) return;
+      setUploading(true);
+      const file = await compressImage(picked);
+      if (file.size > MAX_UPLOAD_BYTES) { alert('File too large! Max 4MB'); setUploading(false); return; }
+      try {
+        const formData = new FormData();
+        formData.append('proof', file);
+        if (paymentId) formData.append('payment_id', paymentId);
+        const res = await axios.post(`${apiUrl}/api/payments/proof`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
+        alert(res.data.message || 'Screenshot submitted');
+        fetchProfile();
+      } catch (err) {
+        alert('Upload failed: ' + (err.response?.data?.error || err.message));
       }
       setUploading(false);
     };
@@ -202,7 +235,7 @@ Phone: 9894092449
               {currentMonthPayment ? (
                 <>
                   <span className={`badge ${currentMonthPayment.status === 'Paid' ? 'badge-green' : 'badge-orange'}`} style={{fontSize: '14px'}}>
-                    {currentMonthPayment.status === 'Paid' ? '✅ PAID' : '⏳ PENDING'}
+                    {currentMonthPayment.status === 'Paid' ? '✅ PAID' : currentMonthPayment.status === 'Under Review' ? '🔎 UNDER REVIEW' : '⏳ PENDING'}
                   </span>
                   <p style={{margin: '4px 0', fontWeight: 'bold', fontSize: '18px'}}>₹{currentMonthPayment.amount}</p>
                 </>
@@ -325,6 +358,29 @@ Phone: 9894092449
               <a href={`upi://pay?pa=${profile.hostel.upi_id}&pn=BISMI%20MENS%20PLAZA&am=${profile.tenant.monthly_rent}&cu=INR`} className="btn btn-pay btn-full" style={{marginTop:'10px'}}>
                 💳 Pay ₹{profile.tenant.monthly_rent} via UPI
               </a>
+              {currentMonthPayment?.status === 'Under Review' ? (
+                <p style={{marginTop: '10px', padding: '8px', background: '#e3f2fd', borderRadius: '6px', fontSize: '13px'}}>
+                  🔎 Screenshot received. Waiting for admin to confirm your payment.
+                </p>
+              ) : currentMonthPayment?.status === 'Paid' ? null : (
+                <p style={{marginTop: '10px', fontSize: '13px', color: '#555'}}>
+                  Pay panna piragu screenshot upload pannunga. Admin confirm panna "Paid" aagum.
+                </p>
+              )}
+              {currentMonthPayment?.status !== 'Paid' && (
+                <button className="btn btn-secondary btn-full" onClick={() => uploadProof(currentMonthPayment?.id)} disabled={uploading} style={{marginTop: '8px'}}>
+                  {uploading ? 'Uploading...' : currentMonthPayment?.status === 'Under Review' ? '📎 Upload Screenshot Again' : '📎 Upload Payment Screenshot'}
+                </button>
+              )}
+            </div>
+
+            {/* Password */}
+            <div style={{marginTop: '12px'}}>
+              {showPasswordForm ? (
+                <ChangePassword apiUrl={apiUrl} role="tenant" onDone={() => { setShowPasswordForm(false); alert('Password changed successfully!'); }} onCancel={() => setShowPasswordForm(false)} />
+              ) : (
+                <button className="btn btn-secondary btn-full" onClick={() => setShowPasswordForm(true)}>🔑 Change Password</button>
+              )}
             </div>
           </div>
         )}
@@ -340,7 +396,7 @@ Phone: 9894092449
               </div>
               <div className="summary-item orange">
                 <span>Pending</span>
-                <strong>₹{profile.payments.filter(p => p.status === 'Pending').reduce((s, p) => s + p.amount, 0)}</strong>
+                <strong>₹{profile.payments.filter(p => p.status !== 'Paid').reduce((s, p) => s + p.amount, 0)}</strong>
               </div>
             </div>
 
@@ -364,7 +420,7 @@ Phone: 9894092449
                   <div key={p.id} className="list-item" style={{flexDirection: 'column', alignItems: 'stretch'}}>
                     <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}>
                       <div style={{display: 'flex', alignItems: 'center', gap: '10px'}}>
-                        <div className="list-avatar">{p.status === 'Paid' ? '✅' : '⏳'}</div>
+                        <div className="list-avatar">{p.status === 'Paid' ? '✅' : p.status === 'Under Review' ? '🔎' : '⏳'}</div>
                         <div>
                           <strong>{p.month} {p.year}</strong>
                           <span className="list-subtitle">{p.payment_method || 'Pending'} | {p.payment_date || '-'}</span>
@@ -401,6 +457,20 @@ Phone: 9894092449
                  className="btn btn-whatsapp btn-full" target="_blank" rel="noreferrer" style={{marginTop: '8px'}}>
                 📱 Notify Payment via WhatsApp
               </a>
+              {currentMonthPayment?.status === 'Under Review' ? (
+                <p style={{marginTop: '10px', padding: '8px', background: '#e3f2fd', borderRadius: '6px', fontSize: '13px'}}>
+                  🔎 Screenshot received. Waiting for admin to confirm your payment.
+                </p>
+              ) : currentMonthPayment?.status === 'Paid' ? null : (
+                <p style={{marginTop: '10px', fontSize: '13px', color: '#555'}}>
+                  Pay panna piragu screenshot upload pannunga. Admin confirm panna "Paid" aagum.
+                </p>
+              )}
+              {currentMonthPayment?.status !== 'Paid' && (
+                <button className="btn btn-secondary btn-full" onClick={() => uploadProof(currentMonthPayment?.id)} disabled={uploading} style={{marginTop: '8px'}}>
+                  {uploading ? 'Uploading...' : currentMonthPayment?.status === 'Under Review' ? '📎 Upload Screenshot Again' : '📎 Upload Payment Screenshot'}
+                </button>
+              )}
             </div>
           </div>
         )}

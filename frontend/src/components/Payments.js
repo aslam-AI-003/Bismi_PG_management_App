@@ -63,6 +63,15 @@ function Payments({ apiUrl }) {
     } catch (err) { alert('Error updating payment'); }
   };
 
+  const reviewPayment = async (id, action) => {
+    const label = action === 'paid' ? 'Mark this payment as PAID?' : 'Mark as UNPAID? The screenshot will be removed from this bill.';
+    if (!window.confirm(label)) return;
+    try {
+      await axios.post(`${apiUrl}/api/payments/${id}/review`, { action });
+      fetchPayments();
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
   const deletePayment = async (id) => {
     if (window.confirm('Delete this payment record?')) {
       try {
@@ -78,7 +87,7 @@ function Payments({ apiUrl }) {
     const rent = rentMatch ? rentMatch[1] : payment.amount;
     const eb = ebMatch ? ebMatch[1] : '0';
     
-    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year} Bill\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPlease pay before due date.\nThank you! 🙏`;
+    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: 9894092449@jupiteraxis\n📱 Phone: 9894092449\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     
     const cleanPhone = payment.customer_phone?.replace(/\D/g, '') || '';
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
@@ -120,11 +129,13 @@ function Payments({ apiUrl }) {
     if (filter === 'All') return true;
     if (filter === 'Paid') return p.status === 'Paid';
     if (filter === 'Pending') return p.status === 'Pending';
+    if (filter === 'Review') return p.status === 'Under Review';
     return true;
   });
 
   const totalPaid = payments.filter(p => p.status === 'Paid').reduce((s, p) => s + p.amount, 0);
-  const totalPending = payments.filter(p => p.status === 'Pending').reduce((s, p) => s + p.amount, 0);
+  const totalPending = payments.filter(p => p.status !== 'Paid').reduce((s, p) => s + p.amount, 0);
+  const reviewCount = payments.filter(p => p.status === 'Under Review').length;
 
   const selectedCustomer = customers.find(c => c.id === parseInt(form.customer_id));
 
@@ -256,9 +267,9 @@ function Payments({ apiUrl }) {
 
       {/* Filter */}
       <div className="filter-tabs">
-        {['All', 'Paid', 'Pending'].map(f => (
+        {['All', 'Paid', 'Pending', 'Review'].map(f => (
           <button key={f} className={`filter-tab ${filter === f ? 'active' : ''}`} onClick={() => setFilter(f)}>
-            {f}
+            {f === 'Review' ? `📎 Review${reviewCount ? ` (${reviewCount})` : ''}` : f}
           </button>
         ))}
       </div>
@@ -268,11 +279,16 @@ function Payments({ apiUrl }) {
         {filteredPayments.map(p => (
           <div key={p.id} className="list-item">
             <div className="list-item-left">
-              <div className="list-avatar">{p.status === 'Paid' ? '✅' : '⏳'}</div>
+              <div className="list-avatar">{p.status === 'Paid' ? '✅' : p.status === 'Under Review' ? '📎' : '⏳'}</div>
               <div>
                 <strong>{p.customer_name}</strong>
                 <span className="list-subtitle">{p.room_number} | {p.month} {p.year}</span>
                 {p.notes && <span className="list-subtitle">{p.notes}</span>}
+                {p.proof_url && (
+                  <a href={p.proof_url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="list-subtitle" style={{color: '#1976d2'}}>
+                    📎 View payment screenshot
+                  </a>
+                )}
               </div>
             </div>
             <div className="list-item-right">
@@ -282,7 +298,15 @@ function Payments({ apiUrl }) {
                 {p.status === 'Pending' && (
                   <button className="btn-sm btn-green" onClick={(e) => { e.stopPropagation(); markAsPaid(p.id); }}>✓ Paid</button>
                 )}
-                <button className="btn-sm btn-whatsapp" onClick={(e) => { e.stopPropagation(); sendWhatsAppReminder(p); }}>📱</button>
+                {p.status === 'Under Review' && (
+                  <>
+                    <button className="btn-sm btn-green" onClick={(e) => { e.stopPropagation(); reviewPayment(p.id, 'paid'); }}>✓ Paid</button>
+                    <button className="btn-sm btn-danger" onClick={(e) => { e.stopPropagation(); reviewPayment(p.id, 'unpaid'); }}>✗ Unpaid</button>
+                  </>
+                )}
+                {p.status === 'Pending' && (
+                  <button className="btn-sm btn-whatsapp" onClick={(e) => { e.stopPropagation(); sendWhatsAppReminder(p); }}>📱</button>
+                )}
                 <button className="btn-sm btn-danger" onClick={(e) => { e.stopPropagation(); deletePayment(p.id); }}>🗑️</button>
               </div>
             </div>

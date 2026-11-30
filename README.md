@@ -10,7 +10,7 @@ Developed by **ASVEN Technology**
 | Component | Technology |
 |-----------|-----------|
 | Frontend | React 18 (Vercel) |
-| Backend | Node.js + Express (Render) |
+| Backend | Node.js + Express (Vercel serverless) |
 | Database | Supabase PostgreSQL |
 | Storage | Supabase Storage |
 | Auth | Custom (Admin + Tenant login) |
@@ -72,19 +72,16 @@ npm start
 
 ## 🌐 Deployment
 
-### Backend → Render.com
-
-1. Create new **Web Service** on [Render](https://render.com)
-2. Connect GitHub repo
-3. Set:
-   - **Root Directory:** `backend`
-   - **Build Command:** `npm install`
-   - **Start Command:** `node server.js`
-4. Add Environment Variables:
-   - `SUPABASE_URL` = `https://dzaprkycqmpiggthvsms.supabase.co`
-   - `SUPABASE_SERVICE_ROLE_KEY` = your service role key
+### Backend → Vercel (separate project)
+1. Vercel → **Add New Project** → same GitHub repo.
+2. Set **Root Directory** = `backend`. Framework preset: **Other**. Leave build/output empty.
+3. Environment Variables:
+   - `SUPABASE_URL` = your Supabase project URL
+   - `SUPABASE_SERVICE_ROLE_KEY` = Supabase secret key (`sb_secret_...`)
+   - `JWT_SECRET` = long random string
    - `NODE_ENV` = `production`
-   - `FRONTEND_URL` = your Vercel frontend URL
+   - `FRONTEND_URL` = your frontend URL (comma separate if more than one)
+4. Deploy, then open `<backend-url>/api/health`.
 
 ### Frontend → Vercel
 
@@ -94,19 +91,15 @@ npm start
    - **Build Command:** `npm run build`
    - **Output Directory:** `build`
 3. Add Environment Variable:
-   - `REACT_APP_API_URL` = your Render backend URL (e.g., `https://bismi-pg-backend.onrender.com`)
+   - `REACT_APP_API_URL` = your backend Vercel URL (e.g., `https://bismi-pg-backend.vercel.app`). Redeploy after changing it.
 
 ---
 
-## 🔑 Default Credentials
-
-| Role | Username | Password |
-|------|----------|----------|
-| Admin | admin | bismi2024 |
-| Tenant | (tenant name) | (phone number) |
+## 🔑 First Login
+Admin: `admin` / `bismi2024` (only if you never changed it). You must set a new password on first login.
+Tenant: phone number + last 4 digits of the phone number.
 
 ---
-
 ## 📁 Project Structure
 
 ```
@@ -117,7 +110,8 @@ bismi-pg-app/
 │   ├── package.json       # Dependencies
 │   ├── supabase-schema.sql    # Database schema
 │   ├── supabase-functions.sql # RPC functions
-│   ├── render.yaml        # Render config
+│   ├── vercel.json        # Vercel config
+│   ├── api/index.js       # Vercel entry
 │   └── .env.example       # Environment template
 ├── frontend/
 │   ├── public/
@@ -164,3 +158,23 @@ bismi-pg-app/
 
 Developed by **ASVEN Technology**  
 GitHub: [github.com/aslam-AI-003/Bismi_PG_management_App](https://github.com/aslam-AI-003/Bismi_PG_management_App)
+
+---
+## 🔐 Login & Security (v3.1)
+- **Admin:** username + bcrypt password. First login forces a password change.
+- **Tenant:** phone number + password. Initial password = last 4 digits of the phone number. Tenant can change it; admin can reset it from the tenant page.
+- Every API call needs a login token (JWT). 5 wrong attempts lock that account for 15 minutes.
+- ID proofs, photos and payment screenshots are private and served through short-lived signed URLs.
+
+### Payment flow
+Tenant pays by UPI → uploads the screenshot in the app → bill shows **Under Review** → admin opens **Payments → Review**, checks the screenshot and taps **Paid** or **Unpaid**.
+
+### Deploy checklist (existing installs)
+1. Supabase SQL Editor: run `backend/migrations/001_auth_and_payment_proof.sql` and `003_login_attempts.sql`.
+2. Create the Vercel backend project (see above) with its env vars.
+3. Frontend project: set `REACT_APP_API_URL` to the backend URL, redeploy.
+4. Log in as admin and set a new password.
+5. After everything works, run `backend/migrations/002_lock_down_security.sql` (private storage bucket, removes open RLS policies).
+6. In Supabase, revoke the old legacy JWT key (it was committed to git earlier).
+
+Note: Vercel limits a request body to 4.5MB. The app shrinks photos before upload; the server accepts up to 4MB.
