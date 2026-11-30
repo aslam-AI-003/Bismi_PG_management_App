@@ -10,6 +10,7 @@ const { signFields, saveFile, savePublicPhoto, removePublicPhoto } = require('./
 const rem = require('./reminders');
 const { computeSettlement, cleanDeductions } = require('./settlement');
 const eb = require('./electricity');
+const analytics = require('./analytics');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -145,6 +146,41 @@ app.get('/api/dashboard', asyncHandler(async (req, res) => {
     monthlyExpense,
     pendingPayments,
     occupancyRate: totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0
+  });
+}));
+
+// Charts (last 6 months) and the list of tenants who are past their due date
+app.get('/api/dashboard/analytics', asyncHandler(async (req, res) => {
+  const today = rem.istToday();
+  const settings = await loadSettings();
+  const cfg = rem.readConfig(settings);
+  const months = analytics.lastMonths(today, 6);
+
+  const [{ data: beds }, { data: paid }, { data: expenses }, { data: customers }, { data: pending }] = await Promise.all([
+    supabase.from('beds').select('id'),
+    supabase.from('payments').select('month, year, amount').eq('status', 'Paid').gte('year', months[0].year),
+    supabase.from('expenses').select('expense_date, amount').gte('expense_date', months[0].start),
+    supabase.from('customers').select('check_in_date, check_out_date'),
+    supabase.from('payments').select('*, customers(name, phone, status, rooms(room_number))').eq('status', 'Pending')
+  ]);
+
+  const trend = analytics.buildTrend({
+    months, paidPayments: paid || [], expenses: expenses || [], customers: customers || [],
+    totalBeds: (beds || []).length, todayISO: today.iso
+  });
+
+  const upi = settings.upi_id || '';
+  const hostel = settings.hostel_name || "BISMI MEN'S PLAZA";
+  const defaulters = analytics.buildDefaulters({ pendingPayments: pending || [], todayISO: today.iso, dueDay: cfg.dueDay })
+    .map(d => {
+      const phone = auth.digitsOnly(d.phone).slice(-10);
+      const message = `Hi ${d.name},\n\n🏠 *${hostel}*\n\nUnga pending rent ₹${d.total_due} (${d.months.join(', ')}) innum pay aagala. Yen innum pay pannala? 🙏\n\n💳 UPI: ${upi}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+      return { ...d, phone, whatsapp_link: phone ? `https://wa.me/91${phone}?text=${encodeURIComponent(message)}` : null };
+    });
+
+  res.json({
+    trend, defaulters,
+    total_overdue: defaulters.reduce((s, d) => s + d.total_due, 0)
   });
 }));
 

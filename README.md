@@ -210,3 +210,9 @@ Note: Vercel limits a request body to 4.5MB. The app shrinks photos before uploa
 - **Rooms → Share Link** copies the page URL. **Rooms → a room → Add Photo** uploads up to 6 photos per room.
 - The WhatsApp number is the `owner_phone` setting, or `payment_phone` if that is empty. Optional `hostel_address` setting shows under the name.
 - The API (`GET /api/public/rooms`) returns no tenant data.
+
+### Dashboard charts & defaulters (v3.6)
+No migration needed.
+- **Income vs Expense** for the last 6 months. Income = rent paid for that bill month; expense = expenses by date.
+- **Occupancy** per month, estimated from tenants' check-in / check-out dates (the app keeps no daily history, so old months are approximate; the current month is exact).
+- **Defaulters**: tenants with unpaid rent past the due date, biggest balance first, with a WhatsApp **Remind** button. Bills still "Under Review" are not counted.
