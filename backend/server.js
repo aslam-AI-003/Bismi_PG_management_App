@@ -89,6 +89,25 @@ const asyncHandler = (fn) => (req, res, next) => {
   Promise.resolve(fn(req, res, next)).catch(next);
 };
 
+// Add room_number and bed_number to customer rows with plain lookups.
+// customers and beds reference each other (customers.bed_id and beds.customer_id), so a PostgREST
+// embed like "beds(bed_number)" is ambiguous and fails. Two small queries avoid that.
+async function attachRoomBed(rows) {
+  const list = (Array.isArray(rows) ? rows : [rows]).filter(Boolean);
+  const ids = (key) => [...new Set(list.map(c => c[key]).filter(Boolean))];
+  const roomIds = ids('room_id'), bedIds = ids('bed_id');
+  const [roomRes, bedRes] = await Promise.all([
+    roomIds.length ? supabase.from('rooms').select('id, room_number').in('id', roomIds) : { data: [] },
+    bedIds.length ? supabase.from('beds').select('id, bed_number').in('id', bedIds) : { data: [] }
+  ]);
+  if (roomRes.error) throw roomRes.error;
+  if (bedRes.error) throw bedRes.error;
+  const roomName = Object.fromEntries((roomRes.data || []).map(r => [r.id, r.room_number]));
+  const bedName = Object.fromEntries((bedRes.data || []).map(b => [b.id, b.bed_number]));
+  list.forEach(c => { c.room_number = roomName[c.room_id] ?? null; c.bed_number = bedName[c.bed_id] ?? null; });
+  return rows;
+}
+
 const FILE_FIELDS = ['photo', 'id_proof_photo', 'aadhaar_photo'];
 
 // Remove secrets from a customer row and swap stored files for signed URLs.
@@ -218,15 +237,21 @@ app.get('/api/rooms/:id', asyncHandler(async (req, res) => {
 
   const { data: beds } = await supabase
     .from('beds')
-    .select('*, customers(name, phone)')
+    .select('*')
     .eq('room_id', req.params.id);
 
-  const bedsFormatted = beds?.map(b => ({
+  // Look up tenant names separately (beds <-> customers reference each other, so embedding is ambiguous)
+  const tenantIds = [...new Set((beds || []).map(b => b.customer_id).filter(Boolean))];
+  const { data: tenants } = tenantIds.length
+    ? await supabase.from('customers').select('id, name, phone').in('id', tenantIds)
+    : { data: [] };
+  const tenantById = Object.fromEntries((tenants || []).map(t => [t.id, t]));
+
+  const bedsFormatted = (beds || []).map(b => ({
     ...b,
-    customer_name: b.customers?.name || null,
-    customer_phone: b.customers?.phone || null,
-    customers: undefined
-  })) || [];
+    customer_name: tenantById[b.customer_id]?.name || null,
+    customer_phone: tenantById[b.customer_id]?.phone || null
+  }));
 
   res.json({ ...room, beds: bedsFormatted });
 }));
@@ -367,19 +392,11 @@ async function freeBedAndVacate(customer, checkOutDate) {
 app.get('/api/customers', asyncHandler(async (req, res) => {
   const { data, error } = await supabase
     .from('customers')
-    .select('*, rooms(room_number), beds(bed_number)')
+    .select('*')
     .order('created_at', { ascending: false });
-  
   if (error) throw error;
-
-  const customers = data.map(c => ({
-    ...c,
-    room_number: c.rooms?.room_number || null,
-    bed_number: c.beds?.bed_number || null,
-    rooms: undefined,
-    beds: undefined
-  }));
-
+  const customers = data;
+  await attachRoomBed(customers);
   await publicCustomers(customers);
   res.json(customers);
 }));
@@ -387,11 +404,11 @@ app.get('/api/customers', asyncHandler(async (req, res) => {
 app.get('/api/customers/:id', asyncHandler(async (req, res) => {
   const { data: customer, error } = await supabase
     .from('customers')
-    .select('*, rooms(room_number), beds(bed_number)')
+    .select('*')
     .eq('id', req.params.id)
     .single();
-  
   if (error) throw error;
+  await attachRoomBed(customer);
 
   const { data: payments } = await supabase
     .from('payments')
@@ -402,10 +419,6 @@ app.get('/api/customers/:id', asyncHandler(async (req, res) => {
   await signFields(payments || [], ['proof_url']);
   const result = {
     ...customer,
-    room_number: customer.rooms?.room_number || null,
-    bed_number: customer.beds?.bed_number || null,
-    rooms: undefined,
-    beds: undefined,
     payments: payments || []
   };
   await publicCustomers(result);
@@ -504,9 +517,10 @@ const isoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) && !isNaN(Dat
 // What the tenant owes / is owed before checkout
 app.get('/api/customers/:id/checkout-preview', asyncHandler(async (req, res) => {
   const { data: customer } = await supabase.from('customers')
-    .select('id, name, phone, status, security_deposit, monthly_rent, check_in_date, rooms(room_number), beds(bed_number)')
+    .select('id, name, phone, status, security_deposit, monthly_rent, check_in_date, room_id, bed_id')
     .eq('id', req.params.id).maybeSingle();
   if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+  await attachRoomBed(customer);
 
   const { data: unpaid } = await supabase.from('payments').select('id, month, year, amount, status, payment_type')
     .eq('customer_id', customer.id).in('status', ['Pending', 'Under Review']);
@@ -515,7 +529,7 @@ app.get('/api/customers/:id/checkout-preview', asyncHandler(async (req, res) => 
 
   const calc = computeSettlement({ deposit: customer.security_deposit, bills, deductions: [] });
   res.json({
-    customer: { id: customer.id, name: customer.name, status: customer.status, room_number: customer.rooms?.room_number || null, bed_number: customer.beds?.bed_number || null, check_in_date: customer.check_in_date, monthly_rent: customer.monthly_rent },
+    customer: { id: customer.id, name: customer.name, status: customer.status, room_number: customer.room_number, bed_number: customer.bed_number, check_in_date: customer.check_in_date, monthly_rent: customer.monthly_rent },
     deposit: calc.deposit_held, bills, under_review_count: underReview.length, dues_total: calc.dues_total
   });
 }));
@@ -526,8 +540,9 @@ app.post('/api/customers/:id/checkout', asyncHandler(async (req, res) => {
   if (!isoDate(checkOutDate)) return res.status(400).json({ error: 'Invalid check-out date' });
 
   const { data: customer } = await supabase.from('customers')
-    .select('*, rooms(room_number), beds(bed_number)').eq('id', req.params.id).maybeSingle();
+    .select('*').eq('id', req.params.id).maybeSingle();
   if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+  await attachRoomBed(customer);
   if (customer.status !== 'Active') return res.status(400).json({ error: 'Tenant is already checked out' });
 
   const { data: unpaid } = await supabase.from('payments').select('*')
@@ -560,7 +575,7 @@ app.post('/api/customers/:id/checkout', asyncHandler(async (req, res) => {
     });
   }
 
-  const roomLabel = [customer.rooms?.room_number, customer.beds?.bed_number].filter(Boolean).join(' / ');
+  const roomLabel = [customer.room_number, customer.bed_number].filter(Boolean).join(' / ');
   const { data: settlement, error } = await supabase.from('settlements').insert({
     customer_id: customer.id,
     receipt_number: `SET-${checkOutDate.replace(/-/g, '')}-${customer.id}`,
@@ -1042,11 +1057,11 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
   auth.assertSelfOrAdmin(req, req.params.id);
   const { data: customer, error } = await supabase
     .from('customers')
-    .select('*, rooms(room_number), beds(bed_number)')
+    .select('*')
     .eq('id', req.params.id)
     .single();
-  
   if (error || !customer) return res.status(404).json({ error: 'Tenant not found' });
+  await attachRoomBed(customer);
 
   const { data: payments } = await supabase
     .from('payments')
@@ -1059,13 +1074,7 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
   const settingsObj = {};
   (settingsData || []).forEach(s => { settingsObj[s.key] = s.value; });
 
-  const tenantOut = {
-    ...customer,
-    room_number: customer.rooms?.room_number || null,
-    bed_number: customer.beds?.bed_number || null,
-    rooms: undefined,
-    beds: undefined
-  };
+  const tenantOut = { ...customer };
   await publicCustomers(tenantOut);
 
   res.json({
@@ -1189,11 +1198,6 @@ async function ensureAdmin() {
 
 // ==================== AUTH - TENANT ====================
 // Login = phone number + password. Initial password = last 4 digits of the phone number.
-const sanitizeTenantRow = (c) => {
-  const out = { ...c, room_number: c.rooms?.room_number || null, bed_number: c.beds?.bed_number || null, rooms: undefined, beds: undefined };
-  return out;
-};
-
 async function checkTenantPassword(customer, password) {
   if (customer.password_hash) return auth.verifyPassword(password, customer.password_hash);
   // No hash yet (tenant created before this update): accept last 4 digits, then store the hash.
@@ -1235,11 +1239,8 @@ app.post('/api/tenant/login', asyncHandler(async (req, res) => {
   // Load the full profile for this one tenant, with room and bed names
   const { data: full, error: fullErr } = await supabase.from('customers').select('*').eq('id', customer.id).maybeSingle();
   if (fullErr || !full) throw fullErr || new Error('Tenant not found');
-  const [{ data: room }, { data: bed }] = await Promise.all([
-    full.room_id ? supabase.from('rooms').select('room_number').eq('id', full.room_id).maybeSingle() : { data: null },
-    full.bed_id ? supabase.from('beds').select('bed_number').eq('id', full.bed_id).maybeSingle() : { data: null }
-  ]);
-  const tenant = sanitizeTenantRow({ ...full, rooms: room, beds: bed });
+  const tenant = { ...full };
+  await attachRoomBed(tenant);
   await publicCustomers(tenant);
   res.json({ success: true, role: 'tenant', token: auth.signToken({ role: 'tenant', id: customer.id, name: customer.name }), tenant });
 }));
