@@ -1,24 +1,35 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import UpiPay from './UpiPay';
+import { readUpiFromQr } from '../qrScan';
+import { compressImage } from '../imageUtils';
 
-const FIELDS = ['upi_id', 'payment_phone', 'owner_phone', 'hostel_name', 'hostel_address'];
+const FIELDS = ['upi_id', 'payment_phone', 'owner_phone', 'hostel_name', 'hostel_address', 'payment_qr_mode'];
 
-// Owner edits the UPI ID, phone numbers and hostel name without a developer.
+// Owner edits the UPI ID, phone numbers, hostel name and the QR tenants see, without a developer.
 function PaymentSettings({ apiUrl }) {
   const [form, setForm] = useState(null);
   const [saved, setSaved] = useState(null);
+  const [qrUrl, setQrUrl] = useState('');
   const [saving, setSaving] = useState(false);
+  const [qrBusy, setQrBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [qrError, setQrError] = useState('');
+  const [qrMessage, setQrMessage] = useState('');
 
-  useEffect(() => {
-    axios.get(`${apiUrl}/api/settings`).then(res => {
+  const load = useCallback(async () => {
+    try {
+      const res = await axios.get(`${apiUrl}/api/settings`);
       const values = Object.fromEntries(FIELDS.map(k => [k, res.data[k] || '']));
+      if (values.payment_qr_mode !== 'image') values.payment_qr_mode = 'auto';
       setForm(values);
       setSaved(values);
-    }).catch(err => setError(err.response?.data?.error || err.message));
+      setQrUrl(res.data.payment_qr_url || '');
+    } catch (err) { setError(err.response?.data?.error || err.message); }
   }, [apiUrl]);
+
+  useEffect(() => { load(); }, [load]);
 
   if (!form) return error ? <div className="login-error">{error}</div> : <div className="loading">Loading...</div>;
 
@@ -30,13 +41,53 @@ function PaymentSettings({ apiUrl }) {
     setError('');
     try {
       const body = Object.fromEntries(changed.map(k => [k, form[k].trim()]));
-      await axios.put(`${apiUrl}/api/settings`, body);
-      const next = { ...form, ...Object.fromEntries(Object.entries(body)) };
-      setForm(next);
-      setSaved(next);
-      setMessage('✅ Saved. Tenants will see the new details.');
+      const res = await axios.put(`${apiUrl}/api/settings`, body);
+      await load();
+      setMessage(res.data.qr_cleared
+        ? '✅ Saved. UPI ID maathinadhaala pazhaya QR image remove aachu. Pudhu UPI ID-oda QR-ah thirumba upload pannunga.'
+        : '✅ Saved. Tenants will see the new details.');
     } catch (err) { setError(err.response?.data?.error || err.message); }
     setSaving(false);
+  };
+
+  // Pick a QR image, read the UPI ID inside it, and upload only when it matches the saved UPI ID
+  const uploadQr = () => {
+    setQrError('');
+    setQrMessage('');
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      setQrBusy(true);
+      try {
+        if (!saved.upi_id) throw new Error('Munnadi mela UPI ID type panni Save pannunga. Appuram QR upload pannunga.');
+        const info = await readUpiFromQr(file);
+        if (info.upiId.toLowerCase() !== saved.upi_id.toLowerCase()) {
+          throw new Error(`⚠ Upload block aachu. QR-la irukkura UPI ID "${info.upiId}", neenga save panna UPI ID "${saved.upi_id}". Rendum same-ah irukkanum. QR sariya, illa UPI ID sariyaanu paarunga.`);
+        }
+        const upload = file.size > 1.5 * 1024 * 1024 ? await compressImage(file, 1600, 0.92) : file;
+        const formData = new FormData();
+        formData.append('qr', upload);
+        await axios.post(`${apiUrl}/api/settings/payment-qr`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        await load();
+        setQrMessage(`✅ QR upload aachu. QR-la irukkura UPI ID (${info.upiId}) match aagudhu${info.name ? `, peyar: ${info.name}` : ''}. Tenants ippo indha QR-ah paarpaanga.`);
+      } catch (err) { setQrError(err.response?.data?.error || err.message); }
+      setQrBusy(false);
+    };
+    input.click();
+  };
+
+  const removeQr = async () => {
+    if (!window.confirm('QR image-ah remove pannanuma? Auto QR-ku maarum.')) return;
+    setQrBusy(true);
+    try {
+      await axios.post(`${apiUrl}/api/settings/payment-qr/remove`);
+      await load();
+      setQrMessage('QR image remove aachu. Ippo Auto QR kaattum.');
+    } catch (err) { setQrError(err.response?.data?.error || err.message); }
+    setQrBusy(false);
   };
 
   return (
@@ -47,7 +98,7 @@ function PaymentSettings({ apiUrl }) {
         <div className="form-group">
           <label>UPI ID *</label>
           <input type="text" value={form.upi_id} onChange={e => set('upi_id', e.target.value.trim())} placeholder="name@oksbi" autoCapitalize="none" />
-          <span className="form-help">Tenants pay to this UPI ID. Check the QR below by scanning it with your own phone: your name should appear.</span>
+          <span className="form-help">Tenants pay to this UPI ID.{qrUrl && form.upi_id !== saved.upi_id ? ' ⚠ UPI ID maathina, upload panna QR image remove aagum.' : ''}</span>
         </div>
         <div className="form-row">
           <div className="form-group">
@@ -67,6 +118,19 @@ function PaymentSettings({ apiUrl }) {
           <label>Address (shown on the public rooms page)</label>
           <input type="text" value={form.hostel_address} onChange={e => set('hostel_address', e.target.value)} />
         </div>
+
+        <div className="form-group">
+          <label>QR code tenants see</label>
+          <label style={{display: 'flex', gap: '8px', alignItems: 'flex-start', fontWeight: 'normal', margin: '6px 0'}}>
+            <input type="radio" name="qrmode" checked={form.payment_qr_mode === 'auto'} onChange={() => set('payment_qr_mode', 'auto')} />
+            <span><strong>Auto QR</strong> (recommended). UPI ID-lendhu, bill amount-oda. Tenant amount type panna vendaam.</span>
+          </label>
+          <label style={{display: 'flex', gap: '8px', alignItems: 'flex-start', fontWeight: 'normal', margin: '6px 0', opacity: qrUrl ? 1 : 0.6}}>
+            <input type="radio" name="qrmode" disabled={!qrUrl} checked={form.payment_qr_mode === 'image'} onChange={() => set('payment_qr_mode', 'image')} />
+            <span><strong>Naan upload panna QR image</strong> (unga GPay / PhonePe QR). Peyar, logo theriyum, aana tenant amount type pannanum.{!qrUrl && ' Keezha upload pannunga.'}</span>
+          </label>
+        </div>
+
         {error && <div className="login-error">{error}</div>}
         {message && <div className="calculation-box">{message}</div>}
         <button className="btn btn-primary btn-full" onClick={save} disabled={saving || changed.length === 0}>
@@ -75,9 +139,23 @@ function PaymentSettings({ apiUrl }) {
       </div>
 
       <div className="detail-card">
-        <h3 className="section-title">QR preview</h3>
-        <p style={{fontSize: '12px', color: '#666'}}>This is the QR tenants see (with their bill amount filled in). Scan it with GPay or PhonePe now to confirm it opens the right account.</p>
-        <UpiPay upiId={saved.upi_id} name={saved.hostel_name} />
+        <h3 className="section-title">📷 My QR image</h3>
+        <p style={{fontSize: '12px', color: '#666', marginBottom: '8px'}}>
+          GPay / PhonePe-la irundhu "Scan to pay" QR-oda screenshot upload pannunga. App QR-ulla UPI ID-ya padichi, mela save panna UPI ID-oda match aagudhaanu paarkum. Match aagala-na upload aagaadhu.
+        </p>
+        {qrUrl && <img src={qrUrl} alt="Your QR" style={{maxWidth: '180px', borderRadius: '10px', border: '1px solid #ddd', display: 'block', marginBottom: '8px'}} />}
+        {qrError && <div className="login-error" style={{marginBottom: '8px'}}>{qrError}</div>}
+        {qrMessage && <div className="calculation-box" style={{marginBottom: '8px'}}>{qrMessage}</div>}
+        <div className="action-buttons">
+          <button className="btn btn-secondary" onClick={uploadQr} disabled={qrBusy}>{qrBusy ? 'Please wait...' : qrUrl ? '📷 QR maathu' : '📷 QR upload pannu'}</button>
+          {qrUrl && <button className="btn btn-danger" onClick={removeQr} disabled={qrBusy}>Remove</button>}
+        </div>
+      </div>
+
+      <div className="detail-card">
+        <h3 className="section-title">Tenant ippadi paarpaanga</h3>
+        <p style={{fontSize: '12px', color: '#666'}}>Saved settings padi. {saved.payment_qr_mode === 'image' ? 'Unga QR image.' : 'Auto QR (amount-oda).'} Unga phone-la scan panni, unga peyar varudhaanu check pannunga.</p>
+        <UpiPay upiId={saved.upi_id} name={saved.hostel_name} mode={saved.payment_qr_mode} qrImageUrl={qrUrl} />
       </div>
     </div>
   );

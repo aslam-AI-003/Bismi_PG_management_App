@@ -1041,6 +1041,13 @@ const UPI_ID = /^[a-zA-Z0-9.\-_]{2,100}@[a-zA-Z][a-zA-Z0-9]{1,63}$/;
 
 app.put('/api/settings', asyncHandler(async (req, res) => {
   const updates = req.body || {};
+  delete updates.payment_qr_url; // set only by the QR upload endpoint, never by free text
+
+  const current = await loadSettings();
+  if ('payment_qr_mode' in updates) {
+    if (!['auto', 'image'].includes(updates.payment_qr_mode)) return res.status(400).json({ error: 'QR mode must be auto or image' });
+    if (updates.payment_qr_mode === 'image' && !current.payment_qr_url) return res.status(400).json({ error: 'Upload a QR image first' });
+  }
   // Payment details end up in QR codes and WhatsApp messages: reject bad values early
   if ('upi_id' in updates && updates.upi_id !== '' && !UPI_ID.test(String(updates.upi_id).trim())) {
     return res.status(400).json({ error: 'UPI ID looks wrong. Example: name@oksbi' });
@@ -1063,7 +1070,37 @@ app.put('/api/settings', asyncHandler(async (req, res) => {
     if (isSecretSetting(key)) continue; // admin credentials are managed via /api/admin/change-password
     await supabase.from('settings').upsert({ key, value }, { onConflict: 'key' });
   }
-  res.json({ message: 'Settings updated successfully' });
+
+  // An uploaded QR belongs to the old UPI ID. Drop it when the UPI ID changes so tenants never pay the wrong account.
+  let qrCleared = false;
+  if ('upi_id' in updates && current.payment_qr_url && updates.upi_id !== (current.upi_id || '')) {
+    await removePublicPhoto(current.payment_qr_url).catch(() => {});
+    await supabase.from('settings').upsert({ key: 'payment_qr_url', value: '' }, { onConflict: 'key' });
+    await supabase.from('settings').upsert({ key: 'payment_qr_mode', value: 'auto' }, { onConflict: 'key' });
+    qrCleared = true;
+  }
+  res.json({ message: 'Settings updated successfully', qr_cleared: qrCleared });
+}));
+
+// ---------- Payment QR image (the owner's own GPay / PhonePe QR) ----------
+// The browser reads the UPI ID out of the QR and refuses a QR that belongs to a different UPI ID.
+app.post('/api/settings/payment-qr', upload.single('qr'), asyncHandler(async (req, res) => {
+  if (!req.file || !req.file.mimetype.startsWith('image/')) return res.status(400).json({ error: 'Please choose an image' });
+  if (req.file.size > 2 * 1024 * 1024) return res.status(400).json({ error: 'Image is too large. Maximum 2MB.' });
+  const current = await loadSettings();
+  const url = await savePublicPhoto('payment-qr', req.file);
+  if (current.payment_qr_url) await removePublicPhoto(current.payment_qr_url).catch(() => {});
+  await supabase.from('settings').upsert({ key: 'payment_qr_url', value: url }, { onConflict: 'key' });
+  await supabase.from('settings').upsert({ key: 'payment_qr_mode', value: 'image' }, { onConflict: 'key' });
+  res.json({ payment_qr_url: url, payment_qr_mode: 'image' });
+}));
+
+app.post('/api/settings/payment-qr/remove', asyncHandler(async (req, res) => {
+  const current = await loadSettings();
+  if (current.payment_qr_url) await removePublicPhoto(current.payment_qr_url).catch(() => {});
+  await supabase.from('settings').upsert({ key: 'payment_qr_url', value: '' }, { onConflict: 'key' });
+  await supabase.from('settings').upsert({ key: 'payment_qr_mode', value: 'auto' }, { onConflict: 'key' });
+  res.json({ payment_qr_url: '', payment_qr_mode: 'auto' });
 }));
 
 // ==================== FILE UPLOAD (Supabase Storage, private) ====================
@@ -1120,7 +1157,9 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
       name: settingsObj.hostel_name || "BISMI MEN'S PLAZA",
       upi_id: settingsObj.upi_id || '',
       payment_phone: settingsObj.payment_phone || '',
-      owner_phone: settingsObj.owner_phone || settingsObj.payment_phone || ''
+      owner_phone: settingsObj.owner_phone || settingsObj.payment_phone || '',
+      payment_qr_mode: settingsObj.payment_qr_mode === 'image' && settingsObj.payment_qr_url ? 'image' : 'auto',
+      payment_qr_url: settingsObj.payment_qr_mode === 'image' ? (settingsObj.payment_qr_url || '') : ''
     }
   });
 }));

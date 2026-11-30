@@ -245,3 +245,9 @@ No migration needed.
 - **Payment Details** (sidebar): the owner sets the UPI ID, payment phone, WhatsApp number, hostel name and address. No code change needed. Saving checks the UPI ID format and keeps only digits in phone numbers.
 - Tenants see a **QR code** with the bill amount already filled in, the UPI ID with a Copy button, and a Pay button for phones. The QR is generated from the UPI ID, so there is no image to upload. The preview on the settings page lets the owner scan it with their own phone to confirm the account.
 - The old built-in UPI ID is gone from the code. WhatsApp reminders and bill messages read the saved details.
+
+### Own QR image (v4.1)
+No migration needed (uses the public `room-photos` bucket from migration 007).
+- **Payment Details → QR code tenants see**: **Auto QR** (made from the UPI ID, with the bill amount) or **my uploaded QR image** (the owner's GPay / PhonePe QR).
+- When a QR image is uploaded the browser reads the UPI ID inside it and **blocks the upload if it differs** from the saved UPI ID. Changing the UPI ID removes an uploaded QR, so tenants never see a QR for the wrong account.
+- With an uploaded QR the tenant sees "Pay exactly ₹X" (a static QR cannot hold the amount); the Pay button on phones still fills the amount.
