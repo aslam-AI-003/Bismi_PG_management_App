@@ -5,6 +5,7 @@ function Payments({ apiUrl }) {
   const [payments, setPayments] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [reminders, setReminders] = useState([]);
+  const [reminderError, setReminderError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [filter, setFilter] = useState('All');
   const [form, setForm] = useState({
@@ -27,7 +28,11 @@ function Payments({ apiUrl }) {
     try {
       const res = await axios.get(`${apiUrl}/api/reminders/pending`);
       setReminders(res.data);
-    } catch (err) { console.error(err); }
+      setReminderError('');
+    } catch (err) {
+      console.error(err);
+      setReminderError(err.response?.data?.error || err.message);
+    }
   };
 
   // Open WhatsApp with the ready message, then remember it so the tenant isn't reminded again too soon
@@ -262,6 +267,10 @@ function Payments({ apiUrl }) {
 
           <button type="submit" className="btn btn-primary btn-full">Record Payment</button>
         </form>
+      )}
+
+      {reminderError && (
+        <div className="login-error" style={{marginBottom: '12px'}}>Could not load reminders: {reminderError}</div>
       )}
 
       {/* Today's WhatsApp reminders */}

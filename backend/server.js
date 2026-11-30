@@ -1269,7 +1269,7 @@ app.get('/api/health', async (req, res) => {
   try {
     const { data, error } = await supabase.from('settings').select('key').limit(1);
     if (error) throw error;
-    res.json({ status: 'healthy', database: 'connected', timestamp: new Date().toISOString() });
+    res.json({ status: 'healthy', database: 'connected', version: (process.env.VERCEL_GIT_COMMIT_SHA || 'local').slice(0, 7), timestamp: new Date().toISOString() });
   } catch (err) {
     res.status(500).json({ status: 'unhealthy', database: 'disconnected', error: err.message });
   }
