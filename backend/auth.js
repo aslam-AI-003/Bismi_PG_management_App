@@ -62,7 +62,8 @@ async function clearFails(key) {
 const PUBLIC_ROUTES = [
   ['POST', /^\/admin\/login$/],
   ['POST', /^\/tenant\/login$/],
-  ['GET', /^\/health$/]
+  ['GET', /^\/health$/],
+  ['GET', /^\/public\/rooms$/]
 ];
 
 // Routes a logged-in tenant may call. Handlers still check that the tenant only touches their own data.

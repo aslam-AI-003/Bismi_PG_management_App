@@ -203,3 +203,10 @@ Note: Vercel limits a request body to 4.5MB. The app shrinks photos before uploa
 - **Undo** removes the charge again, as long as none of the affected bills is paid or under review.
 - The previous reading is filled in from the room's last reading. One reading per room per month.
 - The split is equal per active tenant. Mid-month joiners/leavers are not prorated.
+
+### Public rooms page (v3.5)
+- Run `backend/migrations/007_room_photos.sql` (adds `rooms.photos` and a public `room-photos` storage bucket).
+- `https://<your-site>/rooms` needs no login. It lists rooms with a free bed (rent, sharing, AC/Non-AC, photos, beds left) and an **Enquire on WhatsApp** button that opens WhatsApp with a ready message. Rooms that are full or "Under Maintenance" are hidden.
+- **Rooms → Share Link** copies the page URL. **Rooms → a room → Add Photo** uploads up to 6 photos per room.
+- The WhatsApp number is the `owner_phone` setting, or `payment_phone` if that is empty. Optional `hostel_address` setting shows under the name.
+- The API (`GET /api/public/rooms`) returns no tenant data.

@@ -12,6 +12,7 @@ import Issues from './components/Issues';
 import Reports from './components/Reports';
 import TenantProfile from './components/TenantProfile';
 import ChangePassword from './components/ChangePassword';
+import PublicRooms from './components/PublicRooms';
 import { clearSession } from './auth';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:3001';
@@ -52,6 +53,11 @@ function App() {
     setTenant(null);
     setCurrentPage('dashboard');
   };
+
+  // Public rooms page: no login needed
+  if (window.location.pathname.replace(/\/$/, '') === '/rooms') {
+    return <PublicRooms apiUrl={API_URL} />;
+  }
 
   // Show Login if not logged in
   if (!role) {

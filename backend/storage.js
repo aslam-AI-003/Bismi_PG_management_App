@@ -53,4 +53,21 @@ async function saveFile(folder, file) {
   return path;
 }
 
-module.exports = { signFields, saveFile, toPath };
+// ---------- Public room photos (separate public bucket) ----------
+const PUBLIC_BUCKET = 'room-photos';
+
+async function savePublicPhoto(folder, file) {
+  const ext = EXT_BY_MIME[file.mimetype] || 'jpg';
+  const path = `${folder}/${uuidv4()}.${ext}`;
+  const { error } = await supabase.storage.from(PUBLIC_BUCKET).upload(path, file.buffer, { contentType: file.mimetype, upsert: false });
+  if (error) throw error;
+  return supabase.storage.from(PUBLIC_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+async function removePublicPhoto(url) {
+  const m = String(url).match(/\/object\/public\/room-photos\/([^?]+)/);
+  if (!m) return;
+  await supabase.storage.from(PUBLIC_BUCKET).remove([decodeURIComponent(m[1])]);
+}
+
+module.exports = { signFields, saveFile, toPath, savePublicPhoto, removePublicPhoto };

@@ -6,7 +6,7 @@ const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const auth = require('./auth');
-const { signFields, saveFile } = require('./storage');
+const { signFields, saveFile, savePublicPhoto, removePublicPhoto } = require('./storage');
 const rem = require('./reminders');
 const { computeSettlement, cleanDeductions } = require('./settlement');
 const eb = require('./electricity');
@@ -251,6 +251,65 @@ app.delete('/api/rooms/:id', asyncHandler(async (req, res) => {
   const { error } = await supabase.from('rooms').delete().eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Room deleted successfully' });
+}));
+
+// ==================== ROOM PHOTOS + PUBLIC ROOMS PAGE ====================
+const MAX_ROOM_PHOTOS = 6;
+
+app.post('/api/rooms/:id/photos', upload.single('photo'), asyncHandler(async (req, res) => {
+  if (!req.file || !req.file.mimetype.startsWith('image/')) return res.status(400).json({ error: 'Please choose an image' });
+  const { data: room } = await supabase.from('rooms').select('id, photos').eq('id', req.params.id).maybeSingle();
+  if (!room) return res.status(404).json({ error: 'Room not found' });
+  const photos = Array.isArray(room.photos) ? room.photos : [];
+  if (photos.length >= MAX_ROOM_PHOTOS) return res.status(400).json({ error: `Maximum ${MAX_ROOM_PHOTOS} photos per room` });
+
+  const url = await savePublicPhoto(`rooms/${room.id}`, req.file);
+  const { error } = await supabase.from('rooms').update({ photos: [...photos, url] }).eq('id', room.id);
+  if (error) throw error;
+  res.json({ photos: [...photos, url] });
+}));
+
+app.post('/api/rooms/:id/photos/remove', asyncHandler(async (req, res) => {
+  const { data: room } = await supabase.from('rooms').select('id, photos').eq('id', req.params.id).maybeSingle();
+  if (!room) return res.status(404).json({ error: 'Room not found' });
+  const photos = Array.isArray(room.photos) ? room.photos : [];
+  if (!photos.includes(req.body?.url)) return res.status(404).json({ error: 'Photo not found' });
+
+  const left = photos.filter(u => u !== req.body.url);
+  const { error } = await supabase.from('rooms').update({ photos: left }).eq('id', room.id);
+  if (error) throw error;
+  await removePublicPhoto(req.body.url).catch(() => {});
+  res.json({ photos: left });
+}));
+
+// Public (no login): rooms that have a free bed. No tenant information is returned.
+app.get('/api/public/rooms', asyncHandler(async (req, res) => {
+  const settings = await loadSettings();
+  const { data: rooms, error } = await supabase.from('rooms')
+    .select('id, room_number, floor, room_type, sharing_type, total_beds, rent_per_bed, status, photos').order('room_number');
+  if (error) throw error;
+  const { data: beds } = await supabase.from('beds').select('room_id, status');
+
+  const vacantByRoom = {};
+  (beds || []).forEach(b => { if (b.status === 'Vacant') vacantByRoom[b.room_id] = (vacantByRoom[b.room_id] || 0) + 1; });
+
+  const available = (rooms || [])
+    .filter(r => r.status !== 'Under Maintenance' && (vacantByRoom[r.id] || 0) > 0)
+    .map(r => ({
+      id: r.id, room_number: r.room_number, floor: r.floor, room_type: r.room_type, sharing_type: r.sharing_type,
+      rent_per_bed: r.rent_per_bed, total_beds: r.total_beds, vacant_beds: vacantByRoom[r.id],
+      photos: Array.isArray(r.photos) ? r.photos : []
+    }));
+
+  res.set('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=300');
+  res.json({
+    hostel: {
+      name: settings.hostel_name || "BISMI MEN'S PLAZA",
+      phone: auth.digitsOnly(settings.owner_phone || settings.payment_phone || '').slice(-10),
+      address: settings.hostel_address || ''
+    },
+    rooms: available
+  });
 }));
 
 // ==================== CUSTOMERS ====================

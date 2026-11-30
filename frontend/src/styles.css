@@ -1029,3 +1029,32 @@ body {
   .qr-code-container { flex-shrink: 0; }
   .upi-details { flex: 1; }
 }
+
+/* ===== Public rooms page (/rooms) ===== */
+.pub-page{min-height:100vh;background:#f4f6f5;padding-bottom:32px}
+.pub-header{background:#1a6b3c;color:#fff;padding:20px 16px;text-align:center}
+.pub-header img{width:56px;height:56px;border-radius:50%;background:#fff;object-fit:cover}
+.pub-header h1{font-size:20px;margin:8px 0 2px}
+.pub-header p{font-size:13px;opacity:.9;margin:0}
+.pub-wrap{max-width:640px;margin:0 auto;padding:12px}
+.pub-filters{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.pub-chip{border:1px solid #1a6b3c;background:#fff;color:#1a6b3c;border-radius:16px;padding:6px 14px;font-size:13px;cursor:pointer}
+.pub-chip.active{background:#1a6b3c;color:#fff}
+.pub-card{background:#fff;border-radius:12px;box-shadow:0 1px 4px rgba(0,0,0,.12);margin-bottom:14px;overflow:hidden}
+.pub-photos{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:#e8eceb}
+.pub-photos img{flex:0 0 100%;width:100%;height:210px;object-fit:cover;scroll-snap-align:start}
+.pub-nophoto{height:110px;display:flex;align-items:center;justify-content:center;font-size:40px;background:#e8eceb}
+.pub-body{padding:12px 14px}
+.pub-title{display:flex;justify-content:space-between;align-items:center}
+.pub-title h3{margin:0;font-size:17px}
+.pub-rent{font-size:20px;font-weight:bold;color:#1a6b3c}
+.pub-rent small{font-size:12px;color:#666;font-weight:normal}
+.pub-meta{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.pub-tag{background:#eef3f0;border-radius:10px;padding:3px 10px;font-size:12px;color:#33473d}
+.pub-tag.warn{background:#fff3e0;color:#b25e00}
+.pub-actions{display:flex;gap:8px;margin-top:10px}
+.pub-actions a{flex:1;text-align:center;padding:10px;border-radius:8px;text-decoration:none;font-weight:bold;font-size:14px}
+.pub-wa{background:#25D366;color:#fff}
+.pub-call{background:#e8f0fe;color:#1a56b0}
+.pub-foot{text-align:center;font-size:12px;color:#777;margin-top:16px}
+.pub-foot a{color:#1a6b3c}

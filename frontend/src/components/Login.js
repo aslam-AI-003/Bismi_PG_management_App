@@ -56,6 +56,7 @@ function Login({ apiUrl, onLogin }) {
               <span className="role-desc">View profile, rent & raise issues</span>
             </button>
           </div>
+          <p style={{textAlign: 'center', margin: '12px 0'}}><a href="/rooms" style={{color: '#1a6b3c', fontWeight: 'bold'}}>🛏️ Looking for a room? See available beds</a></p>
           <div className="login-footer"><p>Developed by <strong>ASVEN Technology</strong></p></div>
         </div>
       </div>

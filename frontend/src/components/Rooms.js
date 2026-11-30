@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { compressImage } from '../imageUtils';
 
 function Rooms({ apiUrl }) {
   const [rooms, setRooms] = useState([]);
@@ -82,6 +83,37 @@ function Rooms({ apiUrl }) {
     setForm({ room_number: '', floor: 1, room_type: 'Non-AC', sharing_type: 2, total_beds: 2, rent_per_bed: 0 });
   };
 
+  const addPhoto = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async (e) => {
+      const picked = e.target.files[0];
+      if (!picked) return;
+      try {
+        const formData = new FormData();
+        formData.append('photo', await compressImage(picked));
+        const res = await axios.post(`${apiUrl}/api/rooms/${selectedRoom.id}/photos`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        setSelectedRoom({ ...selectedRoom, photos: res.data.photos });
+      } catch (err) { alert('Upload failed: ' + (err.response?.data?.error || err.message)); }
+    };
+    input.click();
+  };
+
+  const removePhoto = async (url) => {
+    if (!window.confirm('Remove this photo?')) return;
+    try {
+      const res = await axios.post(`${apiUrl}/api/rooms/${selectedRoom.id}/photos/remove`, { url });
+      setSelectedRoom({ ...selectedRoom, photos: res.data.photos });
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
+  const copyPublicLink = async () => {
+    const link = `${window.location.origin}/rooms`;
+    try { await navigator.clipboard.writeText(link); alert('Link copied:\n' + link); }
+    catch (e) { window.prompt('Copy this link:', link); }
+  };
+
   const deleteRoom = async (id) => {
     if (window.confirm('Are you sure you want to delete this room? All beds in this room will also be deleted.')) {
       try {
@@ -114,6 +146,22 @@ function Rooms({ apiUrl }) {
         <div className="action-buttons">
           <button className="btn btn-primary" onClick={startEdit}>✏️ Edit Room</button>
           <button className="btn btn-danger" onClick={() => deleteRoom(selectedRoom.id)}>🗑️ Delete</button>
+        </div>
+
+        <h3 className="section-title">Photos (shown on the public rooms page)</h3>
+        <div className="detail-card">
+          <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+            {(selectedRoom.photos || []).map(u => (
+              <div key={u} style={{position: 'relative'}}>
+                <img src={u} alt="" style={{width: '96px', height: '72px', objectFit: 'cover', borderRadius: '6px'}} />
+                <button className="btn-sm btn-danger" onClick={() => removePhoto(u)} style={{position: 'absolute', top: 2, right: 2, padding: '0 6px'}}>✕</button>
+              </div>
+            ))}
+            {(selectedRoom.photos || []).length === 0 && <p className="empty-text">No photos yet</p>}
+          </div>
+          {(selectedRoom.photos || []).length < 6 && (
+            <button className="btn btn-secondary" onClick={addPhoto} style={{marginTop: '8px'}}>📷 Add Photo</button>
+          )}
         </div>
 
         <h3 className="section-title">Beds</h3>
@@ -203,7 +251,10 @@ function Rooms({ apiUrl }) {
     <div className="page">
       <div className="page-header">
         <h2 className="page-title">Rooms ({rooms.length})</h2>
-        <button className="btn btn-primary" onClick={() => { setShowForm(!showForm); setEditMode(false); }}>+ Add Room</button>
+        <div style={{display: 'flex', gap: '8px'}}>
+          <button className="btn btn-secondary" onClick={copyPublicLink}>🔗 Share Link</button>
+          <button className="btn btn-primary" onClick={() => { setShowForm(!showForm); setEditMode(false); }}>+ Add Room</button>
+        </div>
       </div>
 
       {showForm && !editMode && (
