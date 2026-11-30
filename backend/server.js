@@ -888,7 +888,7 @@ app.post('/api/admin/login', asyncHandler(async (req, res) => {
   const key = `admin:${username}`;
   if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
   if (await auth.isLocked(key)) return res.status(429).json(LOCKED);
-  await adminReady;
+  await waitForAdmin();
 
   const { data: admin, error } = await supabase.from('admins').select('*').eq('username', username).maybeSingle();
   if (error) throw error;
@@ -925,8 +925,11 @@ app.post('/api/admin/change-password', asyncHandler(async (req, res) => {
 async function ensureAdmin() {
   const { data: existing, error } = await supabase.from('admins').select('id').limit(1);
   if (error) {
-    console.error('❌ "admins" table missing or unreadable. Run backend/migrations/001_auth_and_payment_proof.sql in Supabase SQL Editor.');
-    return;
+    const hint = error.code === '42P01' || /does not exist|schema cache/i.test(error.message || '')
+      ? 'Table "admins" is missing. Run backend/migrations/001_auth_and_payment_proof.sql in Supabase SQL Editor.'
+      : 'Could not read "admins" table.';
+    console.error(`❌ ${hint} [${error.code || 'no-code'}] ${error.message || error}`);
+    return false;
   }
   const { data: rows } = await supabase.from('settings').select('key, value').in('key', ['admin_username', 'admin_password']);
   const legacy = {};
@@ -938,13 +941,14 @@ async function ensureAdmin() {
     const usedDefault = !legacy.admin_password || legacy.admin_password === 'bismi2024';
     const password_hash = await auth.hashPassword(password);
     const { error: insErr } = await supabase.from('admins').insert({ username, password_hash, must_change_password: usedDefault });
-    if (insErr) { console.error('❌ Could not create admin:', insErr.message); return; }
+    if (insErr) { console.error('❌ Could not create admin:', insErr.message); return false; }
     console.log(`🔐 Admin account "${username}" created${usedDefault ? ' (default password, change required at first login)' : ''}`);
   }
   if (rows && rows.length > 0) {
     await supabase.from('settings').delete().in('key', ['admin_username', 'admin_password']);
     console.log('🧹 Removed plain-text admin credentials from settings table');
   }
+  return true;
 }
 
 // ==================== AUTH - TENANT ====================
@@ -1279,8 +1283,14 @@ app.use((err, req, res, next) => {
 });
 
 // ==================== START SERVER ====================
-// Runs once per server start / serverless cold start; the admin login waits for it.
-const adminReady = ensureAdmin().catch(e => console.error('❌ ensureAdmin failed:', e.message));
+// Runs on server start / serverless cold start. If it failed (e.g. a brief database hiccup),
+// the next admin login tries again instead of staying broken until the next cold start.
+let adminReady = ensureAdmin().catch(e => { console.error('❌ ensureAdmin failed:', e.message); return false; });
+async function waitForAdmin() {
+  if (await adminReady) return;
+  adminReady = ensureAdmin().catch(e => { console.error('❌ ensureAdmin retry failed:', e.message); return false; });
+  await adminReady;
+}
 
 // Local / VPS: start a server. On Vercel the app is exported and invoked per request (api/index.js).
 if (require.main === module) {
