@@ -13,6 +13,7 @@ import Reports from './components/Reports';
 import TenantProfile from './components/TenantProfile';
 import ChangePassword from './components/ChangePassword';
 import PublicRooms from './components/PublicRooms';
+import Billing from './components/Billing';
 import ExportPage from './components/ExportPage';
 import ActivityLog from './components/ActivityLog';
 import { clearSession } from './auth';
@@ -98,6 +99,7 @@ function App() {
       case 'expenses': return <Expenses apiUrl={API_URL} />;
       case 'issues': return <Issues apiUrl={API_URL} />;
       case 'reports': return <Reports apiUrl={API_URL} />;
+      case 'billing': return <Billing apiUrl={API_URL} />;
       case 'export': return <ExportPage apiUrl={API_URL} />;
       case 'activity': return <ActivityLog apiUrl={API_URL} />;
       default: return <Dashboard apiUrl={API_URL} onNavigate={setCurrentPage} />;
@@ -123,6 +125,7 @@ function App() {
           <p className="sidebar-subtitle">Admin Panel</p>
         </div>
         {[
+          { id: 'billing', icon: '🧾', label: 'Bills' },
           { id: 'dashboard', icon: '🏠', label: 'Dashboard' },
           { id: 'customers', icon: '👥', label: 'Tenants' },
           { id: 'rooms', icon: '🛏️', label: 'Rooms' },
@@ -160,10 +163,10 @@ function App() {
       <div className="bottom-nav">
         {[
           { id: 'dashboard', icon: '🏠', label: 'Dashboard' },
+          { id: 'billing', icon: '🧾', label: 'Bills' },
           { id: 'customers', icon: '👥', label: 'Tenants' },
           { id: 'rooms', icon: '🛏️', label: 'Rooms' },
           { id: 'payments', icon: '💰', label: 'Payments' },
-          { id: 'electricity', icon: '⚡', label: 'Electricity' },
         ].map(item => (
           <button key={item.id} className={`bottom-nav-item ${currentPage === item.id ? 'active' : ''}`}
             onClick={() => setCurrentPage(item.id)}>

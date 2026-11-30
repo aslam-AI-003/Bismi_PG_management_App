@@ -55,7 +55,8 @@ const RULES = [
   ['POST', /^\/settlements\/(\d+)\/refund$/, (m) => `Marked settlement #${m[1]} refund as given`],
   ['POST', /^\/admin\/change-password$/, () => 'Admin changed password'],
   ['POST', /^\/tenant\/change-password$/, () => 'Tenant changed password'],
-  ['GET', /^\/cron\/daily$/, () => 'Daily job ran (rent bills generated)'],
+  ['POST', /^\/billing\/save$/, (m, b) => `Saved monthly bills for ${b.month} ${b.year} (${Array.isArray(b.rows) ? b.rows.length : 0} tenants)`],
+  ['GET', /^\/cron\/daily$/, () => 'Daily job ran'],
   ['GET', /^\/export\/(\w+)$/, (m) => `Downloaded ${m[1]} export`]
 ];
 

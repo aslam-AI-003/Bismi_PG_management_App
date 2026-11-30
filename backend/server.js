@@ -13,6 +13,7 @@ const eb = require('./electricity');
 const analytics = require('./analytics');
 const audit = require('./audit');
 const exporter = require('./exporter');
+const billing = require('./billing');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -780,10 +781,12 @@ app.get('/api/cron/daily', asyncHandler(async (req, res) => {
   if (req.user.role !== 'cron' && req.user.role !== 'admin') return res.status(403).json({ error: 'Not allowed' });
   const today = rem.istToday();
   const cfg = rem.readConfig(await loadSettings());
+  const settings = await loadSettings();
+  const autoRent = settings.auto_generate_rent === 'true'; // off unless the owner turns it on
   let generated = 0;
-  if (today.day >= cfg.generateDay) generated = await generateRent(today.month, today.year);
-  console.log(`⏰ Daily job ${today.iso}: generated ${generated} rent bills`);
-  res.json({ date: today.iso, generated });
+  if (autoRent && today.day >= cfg.generateDay) generated = await generateRent(today.month, today.year);
+  console.log(`⏰ Daily job ${today.iso}: automatic rent ${autoRent ? 'on' : 'off'}, generated ${generated} rent bills`);
+  res.json({ date: today.iso, auto_rent: autoRent, generated });
 }));
 
 // ==================== ELECTRICITY ====================
@@ -1491,6 +1494,123 @@ app.post('/api/payments/:id/reminded', asyncHandler(async (req, res) => {
     .eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Reminder recorded' });
+}));
+
+// ==================== MONTHLY BILLS (owner types rent + EB per tenant) ====================
+const BILL_TYPES = [...billing.RENT_TYPES, billing.EB_TYPE];
+
+function parseBillingMonth(req, res) {
+  const year = parseInt(req.params.year, 10);
+  const month = req.params.month;
+  if (!rem.MONTH_NAMES.includes(month) || !Number.isInteger(year) || year < 2000 || year > 2100) {
+    res.status(400).json({ error: 'Invalid month or year' });
+    return null;
+  }
+  return { month, year };
+}
+
+const groupBy = (list, key) => list.reduce((m, x) => { (m[x[key]] = m[x[key]] || []).push(x); return m; }, {});
+
+// Everything the Bills page needs: active tenants by room, with this month's amounts and last month's for reference
+app.get('/api/billing/:year/:month', asyncHandler(async (req, res) => {
+  const ym = parseBillingMonth(req, res);
+  if (!ym) return;
+  const { month, year } = ym;
+  const monthIndex = rem.MONTH_NAMES.indexOf(month);
+  const prev = new Date(Date.UTC(year, monthIndex - 1, 1));
+  const prevMonth = rem.MONTH_NAMES[prev.getUTCMonth()], prevYear = prev.getUTCFullYear();
+
+  const settings = await loadSettings();
+  const cfg = rem.readConfig(settings);
+  const dueDateISO = rem.dueDateFor(year, monthIndex, cfg.dueDay);
+
+  const [{ data: tenants, error: tErr }, { data: rooms }, { data: bills }, { data: lastBills }] = await Promise.all([
+    supabase.from('customers').select('id, name, phone, monthly_rent, room_id').eq('status', 'Active').order('name'),
+    supabase.from('rooms').select('id, room_number').order('room_number'),
+    supabase.from('payments').select('*').eq('month', month).eq('year', year).in('payment_type', BILL_TYPES),
+    supabase.from('payments').select('*').eq('month', prevMonth).eq('year', prevYear).in('payment_type', BILL_TYPES)
+  ]);
+  if (tErr) throw tErr;
+
+  const billsBy = groupBy(bills || [], 'customer_id');
+  const lastBy = groupBy(lastBills || [], 'customer_id');
+  const hostelName = settings.hostel_name || "BISMI MEN'S PLAZA";
+
+  const rowFor = (t) => {
+    const mine = billsBy[t.id] || [];
+    const s = billing.summarize(mine, t.monthly_rent);
+    const last = lastBy[t.id] ? billing.summarize(lastBy[t.id], 0) : null;
+
+    // WhatsApp message for what is still unpaid this month
+    const due = mine.filter(b => b.status === 'Pending').map(b => eb.parseBill(b));
+    const rentDue = due.reduce((x, d) => x + d.rent, 0), ebDue = due.reduce((x, d) => x + d.eb, 0);
+    const phone = auth.digitsOnly(t.phone).slice(-10);
+    const link = due.length && phone
+      ? `https://wa.me/91${phone}?text=${encodeURIComponent(rem.buildBillMessage({
+          name: t.name, month, year, rentDue, ebDue, totalDue: rentDue + ebDue, dueDateISO,
+          hostelName, upiId: settings.upi_id || '', paymentPhone: settings.payment_phone || ''
+        }))}`
+      : null;
+
+    return {
+      customer_id: t.id, name: t.name, monthly_rent: Number(t.monthly_rent) || 0,
+      rent: s.rent, eb: s.eb, rent_locked: s.rentLocked, eb_locked: s.ebLocked,
+      status: s.status, total: s.total, has_bill: mine.length > 0,
+      last: last ? { rent: last.rent, eb: last.eb } : null,
+      whatsapp_link: link
+    };
+  };
+
+  const byRoom = groupBy(tenants || [], 'room_id');
+  const groups = (rooms || []).filter(r => byRoom[r.id]).map(r => ({ room_id: r.id, room_number: r.room_number, tenants: byRoom[r.id].map(rowFor) }));
+  if (byRoom['null'] || byRoom['undefined']) {
+    groups.push({ room_id: null, room_number: 'No room', tenants: (byRoom['null'] || []).map(rowFor) });
+  }
+  res.json({ month, year, due_date: dueDateISO, rooms: groups });
+}));
+
+// Save the sheet. Safe to run again: unchanged rows are skipped, paid bills are never touched.
+app.post('/api/billing/save', asyncHandler(async (req, res) => {
+  const { month, rows } = req.body || {};
+  const year = parseInt(req.body?.year, 10);
+  if (!rem.MONTH_NAMES.includes(month) || !Number.isInteger(year) || year < 2000 || year > 2100) {
+    return res.status(400).json({ error: 'Invalid month or year' });
+  }
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 500) return res.status(400).json({ error: 'No rows to save' });
+
+  const ids = [...new Set(rows.map(r => Number(r.customer_id)).filter(Number.isInteger))];
+  const cfg = rem.readConfig(await loadSettings());
+  const dueDate = rem.dueDateFor(year, rem.MONTH_NAMES.indexOf(month), cfg.dueDay);
+
+  const [{ data: customers }, { data: bills }] = await Promise.all([
+    supabase.from('customers').select('id, name, status').in('id', ids),
+    supabase.from('payments').select('*').eq('month', month).eq('year', year).in('customer_id', ids).in('payment_type', BILL_TYPES)
+  ]);
+  const customerById = Object.fromEntries((customers || []).map(c => [c.id, c]));
+  const billsBy = groupBy(bills || [], 'customer_id');
+
+  const tally = { created: 0, updated: 0, unchanged: 0, skipped: [] };
+  for (const row of rows) {
+    const c = customerById[Number(row.customer_id)];
+    if (!c || c.status !== 'Active') { tally.skipped.push({ customer_id: row.customer_id, name: c?.name || '', reason: 'Not an active tenant' }); continue; }
+
+    const plan = billing.planSave(billsBy[c.id] || [], row, {
+      customerId: c.id, month, year, dueDate, invoice: `INV-${Date.now()}-${c.id}`
+    });
+    try {
+      for (const op of plan.ops) {
+        if (op.type === 'delete') await supabase.from('payments').delete().eq('id', op.id).eq('status', 'Pending');
+        else if (op.type === 'update') { const { error } = await supabase.from('payments').update(op.patch).eq('id', op.id).eq('status', 'Pending'); if (error) throw error; }
+        else { const { error } = await supabase.from('payments').insert(op.row); if (error) throw error; }
+      }
+    } catch (err) {
+      console.error('❌ Billing save failed for tenant', c.id, err.message);
+      throw Object.assign(new Error(`Saved up to before ${c.name}, then failed. Tap Save again to continue.`), { status: 500 });
+    }
+    if (plan.result === 'skipped') tally.skipped.push({ customer_id: c.id, name: c.name, reason: plan.reason });
+    else tally[plan.result] += 1;
+  }
+  res.json({ message: `${tally.created} created, ${tally.updated} updated`, ...tally });
 }));
 
 // ==================== EXPORT & AUDIT LOG ====================

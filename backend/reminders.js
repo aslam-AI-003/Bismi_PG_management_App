@@ -63,4 +63,12 @@ function buildMessage({ name, payment, stage, days, hostelName, upiId, paymentPh
   return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${payment.month} ${payment.year}\n\n${opening}\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
 }
 
-module.exports = { istToday, readConfig, dueDateFor, reminderStage, buildMessage, daysBetween, MONTH_NAMES };
+// First message when a bill is created: what is due and by when.
+function buildBillMessage({ name, month, year, rentDue, ebDue, totalDue, dueDateISO, hostelName, upiId, paymentPhone }) {
+  const lines = [];
+  if (rentDue > 0) lines.push(`💰 Rent: ₹${rentDue}`);
+  if (ebDue > 0) lines.push(`⚡ EB: ₹${ebDue}`);
+  return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${month} ${year} bill\n\n${lines.join('\n')}\n━━━━━━━━━━━━\n📊 *Total: ₹${totalDue}*\n🗓️ Due date: ${formatDue(dueDateISO)}\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+}
+
+module.exports = { istToday, readConfig, dueDateFor, reminderStage, buildMessage, buildBillMessage, daysBetween, MONTH_NAMES };

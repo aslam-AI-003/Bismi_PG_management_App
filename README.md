@@ -223,3 +223,13 @@ No migration needed.
 - **Reports → Print / Save PDF** makes a PDF of the monthly report (browser print dialog).
 - **Activity Log** (sidebar): every change (add, edit, delete, payment marked paid, checkout, settings...), admin and tenant logins, failed logins, the daily rent job and data exports, with who did it, when and from which IP. Passwords are never stored and Aadhaar numbers are hidden. It records what was sent, not the old value.
 - Supabase's free plan has no downloadable backups, so download the Full Backup regularly.
+
+### Monthly Bills page (v3.8)
+- Run `backend/migrations/009_disable_auto_rent.sql` (turns the automatic daily rent bills off).
+- **Bills** (first item in the sidebar, second in the bottom bar): pick a month, see every active tenant grouped by room, type **Rent** and **EB** for each, then **Save bills**. The app does no EB calculation; the owner types the final amounts.
+  - Rent is pre-filled from the tenant's monthly rent. Last month's amounts show as hints; **Copy last month's amounts** fills them in.
+  - Paid / under-review bills are locked (🔒) and never changed. If rent is already paid, EB for that month is saved as a separate Electricity bill.
+  - Saving again is safe: unchanged rows are skipped. An empty rent and EB creates no bill.
+  - After saving, each tenant gets a **📱 Send** button with the bill message ready.
+- Automatic rent bills can be turned back on with `update settings set value = 'true' where key = 'auto_generate_rent';`.
+- The older Electricity page (room meter split) is still available in the sidebar.
