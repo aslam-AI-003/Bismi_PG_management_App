@@ -5,6 +5,8 @@ function Electricity({ apiUrl }) {
   const [readings, setReadings] = useState([]);
   const [rooms, setRooms] = useState([]);
   const [showForm, setShowForm] = useState(false);
+  const [split, setSplit] = useState(null); // preview of splitting one reading
+  const [splitting, setSplitting] = useState(false);
   const [form, setForm] = useState({
     room_id: '', month: new Date().toLocaleString('default', { month: 'long' }),
     year: new Date().getFullYear(), previous_reading: 0, current_reading: 0, rate_per_unit: 8
@@ -54,6 +56,32 @@ function Electricity({ apiUrl }) {
     }
   };
 
+  const openSplit = async (id) => {
+    try {
+      const res = await axios.get(`${apiUrl}/api/electricity/${id}/split-preview`);
+      setSplit(res.data);
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
+  const confirmSplit = async () => {
+    setSplitting(true);
+    try {
+      const res = await axios.post(`${apiUrl}/api/electricity/${split.reading.id}/apply`);
+      alert(res.data.message);
+      setSplit(null);
+      fetchReadings();
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+    setSplitting(false);
+  };
+
+  const undoSplit = async (id) => {
+    if (!window.confirm('Remove this electricity charge from the tenant bills?')) return;
+    try {
+      await axios.post(`${apiUrl}/api/electricity/${id}/unapply`);
+      fetchReadings();
+    } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+  };
+
   const unitsConsumed = form.current_reading - form.previous_reading;
   const totalAmount = unitsConsumed * form.rate_per_unit;
 
@@ -68,7 +96,12 @@ function Electricity({ apiUrl }) {
         <form className="form-card" onSubmit={handleSubmit}>
           <div className="form-group">
             <label>Room *</label>
-            <select value={form.room_id} onChange={e => setForm({...form, room_id: parseInt(e.target.value)})} required>
+            <select value={form.room_id} onChange={e => {
+              const roomId = parseInt(e.target.value);
+              // Previous reading = the latest reading saved for this room
+              const last = readings.filter(r => r.room_id === roomId).sort((a, b) => b.current_reading - a.current_reading)[0];
+              setForm({...form, room_id: roomId, previous_reading: last ? last.current_reading : 0});
+            }} required>
               <option value="">Select room...</option>
               {rooms.map(r => (
                 <option key={r.id} value={r.id}>{r.room_number}</option>
@@ -114,6 +147,31 @@ function Electricity({ apiUrl }) {
         </form>
       )}
 
+      {split && (
+        <div className="form-card" style={{marginBottom: '12px'}}>
+          <h3 style={{marginBottom: '8px'}}>⚡ Split: {split.reading.room_number} | {split.reading.month} {split.reading.year}</h3>
+          <p style={{marginBottom: '8px'}}>Total bill: <strong>₹{split.reading.total}</strong> ({split.reading.units} units)</p>
+          {split.tenants.length === 0 ? (
+            <p className="login-error">No active tenants in this room.</p>
+          ) : (
+            <>
+              {split.tenants.map(t => (
+                <div key={t.id} style={{display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderTop: '1px solid #eee'}}>
+                  <span>{t.name}</span><strong>₹{t.share}</strong>
+                </div>
+              ))}
+              <p style={{fontSize: '12px', color: '#666', margin: '8px 0'}}>
+                Added to each tenant's {split.reading.month} bill as EB. If the rent is already paid, a separate Electricity bill is created.
+              </p>
+            </>
+          )}
+          <div className="action-buttons">
+            {split.tenants.length > 0 && <button className="btn btn-primary" onClick={confirmSplit} disabled={splitting}>{splitting ? 'Adding...' : 'Add to Tenant Bills'}</button>}
+            <button className="btn btn-secondary" onClick={() => setSplit(null)} disabled={splitting}>Cancel</button>
+          </div>
+        </div>
+      )}
+
       <div className="list">
         {readings.map(reading => (
           <div key={reading.id} className="list-item">
@@ -127,7 +185,17 @@ function Electricity({ apiUrl }) {
             </div>
             <div className="list-item-right">
               <span className="amount">₹{reading.total_amount}</span>
-              <button className="btn-sm btn-danger" onClick={() => deleteReading(reading.id)}>🗑️</button>
+              <span className={`badge ${reading.status === 'Billed' ? 'badge-green' : 'badge-orange'}`}>{reading.status === 'Billed' ? 'In bills' : 'Not split'}</span>
+              <div className="payment-actions">
+                {reading.status === 'Billed' ? (
+                  <button className="btn-sm btn-secondary" onClick={() => undoSplit(reading.id)}>↩ Undo</button>
+                ) : (
+                  <>
+                    <button className="btn-sm btn-green" onClick={() => openSplit(reading.id)}>Split</button>
+                    <button className="btn-sm btn-danger" onClick={() => deleteReading(reading.id)}>🗑️</button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         ))}

@@ -9,6 +9,7 @@ const auth = require('./auth');
 const { signFields, saveFile } = require('./storage');
 const rem = require('./reminders');
 const { computeSettlement, cleanDeductions } = require('./settlement');
+const eb = require('./electricity');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -692,13 +693,18 @@ app.get('/api/electricity', asyncHandler(async (req, res) => {
 
 app.post('/api/electricity', asyncHandler(async (req, res) => {
   const { room_id, month, year, previous_reading, current_reading, rate_per_unit } = req.body;
-  const units = current_reading - previous_reading;
-  const rate = rate_per_unit || 8;
+  const prev = Number(previous_reading), curr = Number(current_reading);
+  if (!room_id || !rem.MONTH_NAMES.includes(month) || !year) return res.status(400).json({ error: 'Room, month and year are required' });
+  if (!Number.isFinite(prev) || !Number.isFinite(curr) || curr < prev) return res.status(400).json({ error: 'Current reading must not be less than previous reading' });
+  const { data: dup } = await supabase.from('electricity').select('id').eq('room_id', room_id).eq('month', month).eq('year', year).limit(1);
+  if (dup && dup.length > 0) return res.status(409).json({ error: `A reading for ${month} ${year} already exists for this room` });
+  const units = curr - prev;
+  const rate = Number(rate_per_unit) || 8;
   const total = units * rate;
   
   const { data, error } = await supabase
     .from('electricity')
-    .insert({ room_id, month, year, previous_reading, current_reading, units_consumed: units, rate_per_unit: rate, total_amount: total })
+    .insert({ room_id, month, year, previous_reading: prev, current_reading: curr, units_consumed: units, rate_per_unit: rate, total_amount: total })
     .select()
     .single();
   
@@ -707,9 +713,124 @@ app.post('/api/electricity', asyncHandler(async (req, res) => {
 }));
 
 app.delete('/api/electricity/:id', asyncHandler(async (req, res) => {
+  const { data: reading } = await supabase.from('electricity').select('status').eq('id', req.params.id).maybeSingle();
+  if (reading && reading.status === 'Billed') return res.status(400).json({ error: 'This reading is already added to tenant bills. Undo the split first.' });
   const { error } = await supabase.from('electricity').delete().eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Reading deleted successfully' });
+}));
+
+// ---------- Split a room's electricity bill among its active tenants ----------
+async function loadReadingWithTenants(id) {
+  const { data: reading } = await supabase.from('electricity').select('*, rooms(room_number)').eq('id', id).maybeSingle();
+  if (!reading) return {};
+  const { data: tenants } = await supabase.from('customers').select('id, name, monthly_rent')
+    .eq('room_id', reading.room_id).eq('status', 'Active').order('id');
+  return { reading, tenants: tenants || [] };
+}
+
+app.get('/api/electricity/:id/split-preview', asyncHandler(async (req, res) => {
+  const { reading, tenants } = await loadReadingWithTenants(req.params.id);
+  if (!reading) return res.status(404).json({ error: 'Reading not found' });
+  const total = Math.round(Number(reading.total_amount));
+  const shares = tenants.length ? eb.splitIntoRupees(total, tenants.length) : [];
+  res.json({
+    reading: { id: reading.id, room_number: reading.rooms?.room_number, month: reading.month, year: reading.year, units: reading.units_consumed, total, status: reading.status },
+    tenants: tenants.map((t, i) => ({ id: t.id, name: t.name, share: shares[i] }))
+  });
+}));
+
+app.post('/api/electricity/:id/apply', asyncHandler(async (req, res) => {
+  const { reading, tenants } = await loadReadingWithTenants(req.params.id);
+  if (!reading) return res.status(404).json({ error: 'Reading not found' });
+  if (tenants.length === 0) return res.status(400).json({ error: 'No active tenants in this room' });
+  const total = Math.round(Number(reading.total_amount));
+  if (!(total > 0)) return res.status(400).json({ error: 'Bill amount is zero' });
+
+  // Claim first so a double tap cannot split twice
+  const { data: claimed, error: claimErr } = await supabase.from('electricity')
+    .update({ status: 'Billed' }).eq('id', reading.id).neq('status', 'Billed').select('id');
+  if (claimErr) throw claimErr;
+  if (!claimed || claimed.length === 0) return res.status(409).json({ error: 'Already added to tenant bills' });
+
+  const cfg = rem.readConfig(await loadSettings());
+  const dueDate = rem.dueDateFor(Number(reading.year), rem.MONTH_NAMES.indexOf(reading.month), cfg.dueDay);
+  const shares = eb.splitIntoRupees(total, tenants.length);
+  const results = [];
+
+  try {
+    for (let i = 0; i < tenants.length; i++) {
+      const t = tenants[i], share = shares[i];
+      if (share === 0) continue;
+      const { data: bills } = await supabase.from('payments').select('*')
+        .eq('customer_id', t.id).eq('month', reading.month).eq('year', reading.year).in('payment_type', RENT_TYPES).order('id');
+      const open = (bills || []).find(b => b.status === 'Pending');
+      let paymentId, mode;
+
+      if (open) {                                   // add EB to this month's unpaid bill
+        const p = eb.parseBill(open);
+        const newEb = p.eb + share;
+        await supabase.from('payments').update({ amount: Number(open.amount) + share, payment_type: 'Rent + EB', notes: eb.buildNotes(p.rent, newEb, p.suffix) }).eq('id', open.id);
+        paymentId = open.id; mode = 'merged';
+      } else if ((bills || []).length > 0) {        // rent already paid / under review: bill EB separately
+        const { data: created, error } = await supabase.from('payments').insert({
+          customer_id: t.id, amount: share, payment_type: 'Electricity', month: reading.month, year: reading.year,
+          status: 'Pending', due_date: dueDate, invoice_number: `INV-${Date.now()}-${t.id}`, notes: eb.buildNotes(0, share)
+        }).select().single();
+        if (error) throw error;
+        paymentId = created.id; mode = 'separate';
+      } else {                                      // no bill yet: create rent + EB bill
+        const rent = Number(t.monthly_rent) || 0;
+        const { data: created, error } = await supabase.from('payments').insert({
+          customer_id: t.id, amount: rent + share, payment_type: 'Rent + EB', month: reading.month, year: reading.year,
+          status: 'Pending', due_date: dueDate, invoice_number: `INV-${Date.now()}-${t.id}`, notes: eb.buildNotes(rent, share)
+        }).select().single();
+        if (error) throw error;
+        paymentId = created.id; mode = 'new';
+      }
+      const { error: shareErr } = await supabase.from('electricity_shares').insert({ electricity_id: reading.id, customer_id: t.id, payment_id: paymentId, amount: share, mode });
+      if (shareErr) throw shareErr;
+      results.push({ customer: t.name, share, mode });
+    }
+  } catch (err) {
+    console.error('❌ Electricity split failed midway for reading', reading.id, err.message);
+    throw Object.assign(new Error('Split failed midway. Tap Undo Split on this reading, then try again.'), { status: 500 });
+  }
+  res.json({ message: `Added to ${results.length} tenant bills`, results });
+}));
+
+// Undo a split. Only possible while every affected bill is still unpaid.
+app.post('/api/electricity/:id/unapply', asyncHandler(async (req, res) => {
+  const { data: reading } = await supabase.from('electricity').select('id, status').eq('id', req.params.id).maybeSingle();
+  if (!reading) return res.status(404).json({ error: 'Reading not found' });
+  const { data: shares } = await supabase.from('electricity_shares').select('*').eq('electricity_id', reading.id);
+
+  const payments = {};
+  for (const sh of shares || []) {
+    if (!sh.payment_id) continue;
+    const { data: p } = await supabase.from('payments').select('*').eq('id', sh.payment_id).maybeSingle();
+    if (p && p.status !== 'Pending') return res.status(400).json({ error: 'A tenant has already paid (or sent a screenshot for) a bill with this charge. Fix that bill by hand.' });
+    payments[sh.id] = p;
+  }
+
+  for (const sh of shares || []) {
+    const p = payments[sh.id];
+    if (!p) continue;
+    if (sh.mode === 'separate') {
+      await supabase.from('payments').delete().eq('id', p.id);
+    } else {
+      const parsed = eb.parseBill(p);
+      const newEb = Math.max(0, parsed.eb - Number(sh.amount));
+      await supabase.from('payments').update({
+        amount: Math.max(0, Number(p.amount) - Number(sh.amount)),
+        payment_type: newEb > 0 ? 'Rent + EB' : 'Rent',
+        notes: eb.buildNotes(parsed.rent, newEb, parsed.suffix)
+      }).eq('id', p.id);
+    }
+  }
+  await supabase.from('electricity_shares').delete().eq('electricity_id', reading.id);
+  await supabase.from('electricity').update({ status: 'Pending' }).eq('id', reading.id);
+  res.json({ message: 'Split undone' });
 }));
 
 // ==================== EXPENSES ====================

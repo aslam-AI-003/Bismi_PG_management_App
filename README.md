@@ -193,3 +193,13 @@ Note: Vercel limits a request body to 4.5MB. The app shrinks photos before uploa
 - Checkout is blocked while a payment screenshot is still "Under Review".
 - **Print / Save PDF** works for the settlement receipt, the move-in receipt (tenant page) and rent receipts (tenant app). It uses the browser print dialog, so choose "Save as PDF".
 - **Mark Refund Given** records when the refund was handed over.
+
+### Electricity split (v3.4)
+- Run `backend/migrations/006_electricity_shares.sql`.
+- **Electricity → Split** on a reading divides the room's bill equally among the room's active tenants (whole rupees; the first tenants pay ₹1 more if it does not divide evenly) and adds it to their bill for that month as `EB`.
+  - Unpaid rent bill exists: EB is added to it.
+  - Rent already paid / under review: a separate "Electricity" bill is created.
+  - No bill yet: a Rent + EB bill is created.
+- **Undo** removes the charge again, as long as none of the affected bills is paid or under review.
+- The previous reading is filled in from the room's last reading. One reading per room per month.
+- The split is equal per active tenant. Mid-month joiners/leavers are not prorated.
