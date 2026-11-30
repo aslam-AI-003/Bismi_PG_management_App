@@ -13,6 +13,8 @@ import Reports from './components/Reports';
 import TenantProfile from './components/TenantProfile';
 import ChangePassword from './components/ChangePassword';
 import PublicRooms from './components/PublicRooms';
+import ExportPage from './components/ExportPage';
+import ActivityLog from './components/ActivityLog';
 import { clearSession } from './auth';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:3001';
@@ -96,6 +98,8 @@ function App() {
       case 'expenses': return <Expenses apiUrl={API_URL} />;
       case 'issues': return <Issues apiUrl={API_URL} />;
       case 'reports': return <Reports apiUrl={API_URL} />;
+      case 'export': return <ExportPage apiUrl={API_URL} />;
+      case 'activity': return <ActivityLog apiUrl={API_URL} />;
       default: return <Dashboard apiUrl={API_URL} onNavigate={setCurrentPage} />;
     }
   };
@@ -127,6 +131,8 @@ function App() {
           { id: 'expenses', icon: '📤', label: 'Expenses' },
           { id: 'issues', icon: '🎫', label: 'Issues' },
           { id: 'reports', icon: '📊', label: 'Reports' },
+          { id: 'export', icon: '📁', label: 'Export & Backup' },
+          { id: 'activity', icon: '📝', label: 'Activity Log' },
         ].map(item => (
           <button key={item.id} className={`nav-item ${currentPage === item.id ? 'active' : ''}`}
             onClick={() => { setCurrentPage(item.id); setSidebarOpen(false); }}>

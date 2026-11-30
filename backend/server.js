@@ -11,6 +11,8 @@ const rem = require('./reminders');
 const { computeSettlement, cleanDeductions } = require('./settlement');
 const eb = require('./electricity');
 const analytics = require('./analytics');
+const audit = require('./audit');
+const exporter = require('./exporter');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -34,7 +36,8 @@ app.use(cors({
     // No Origin header = same-origin or non-browser request (curl, cron)
     if (!origin || allowedOrigins.includes(origin.replace(/\/$/, ''))) return callback(null, true);
     callback(null, false);
-  }
+  },
+  exposedHeaders: ['Content-Disposition']
 }));
 
 app.use(express.json({ limit: '10mb' }));
@@ -60,6 +63,7 @@ app.use('/api/tenant/login', authLimiter);
 
 // Every /api route needs a valid token except the public ones listed in auth.js
 app.use('/api', auth.authGate);
+app.use('/api', audit.auditMiddleware); // records every change: who did what
 
 // File upload config (memory storage for Supabase upload)
 const upload = multer({
@@ -1121,10 +1125,15 @@ app.post('/api/admin/login', asyncHandler(async (req, res) => {
   if (error) throw error;
 
   const ok = admin && await auth.verifyPassword(password, admin.password_hash);
-  if (!ok) { await auth.recordFail(key); return res.status(401).json(LOGIN_FAILED); }
+  if (!ok) {
+    await auth.recordFail(key);
+    await audit.record({ actor: { role: 'unknown' }, method: 'POST', path: '/admin/login', ip: req.ip, action: `Failed admin login for "${username.slice(0, 40)}"` });
+    return res.status(401).json(LOGIN_FAILED);
+  }
 
   await auth.clearFails(key);
-  const token = auth.signToken({ role: 'admin', id: admin.id, mustChangePassword: admin.must_change_password });
+  await audit.record({ actor: { role: 'admin', id: admin.id, name: admin.username }, method: 'POST', path: '/admin/login', ip: req.ip, action: 'Admin logged in' });
+  const token = auth.signToken({ role: 'admin', id: admin.id, name: admin.username, mustChangePassword: admin.must_change_password });
   res.json({ success: true, role: 'admin', token, must_change_password: admin.must_change_password });
 }));
 
@@ -1144,7 +1153,7 @@ app.post('/api/admin/change-password', asyncHandler(async (req, res) => {
   const password_hash = await auth.hashPassword(new_password);
   const { error } = await supabase.from('admins').update({ password_hash, must_change_password: false }).eq('id', admin.id);
   if (error) throw error;
-  const token = auth.signToken({ role: 'admin', id: admin.id, mustChangePassword: false });
+  const token = auth.signToken({ role: 'admin', id: admin.id, name: admin.username, mustChangePassword: false });
   res.json({ success: true, token, message: 'Password changed successfully' });
 }));
 
@@ -1214,12 +1223,17 @@ app.post('/api/tenant/login', asyncHandler(async (req, res) => {
   for (const c of matches) {
     if (await checkTenantPassword(c, password)) { customer = c; break; }
   }
-  if (!customer) { await auth.recordFail(key); return res.status(401).json({ error: 'Invalid phone number or password' }); }
+  if (!customer) {
+    await auth.recordFail(key);
+    await audit.record({ actor: { role: 'unknown' }, method: 'POST', path: '/tenant/login', ip: req.ip, action: `Failed tenant login (phone ending ${phone.slice(-4)})` });
+    return res.status(401).json({ error: 'Invalid phone number or password' });
+  }
 
   await auth.clearFails(key);
+  await audit.record({ actor: { role: 'tenant', id: customer.id, name: customer.name }, method: 'POST', path: '/tenant/login', ip: req.ip, action: 'Tenant logged in' });
   const tenant = sanitizeTenantRow(customer);
   await publicCustomers(tenant);
-  res.json({ success: true, role: 'tenant', token: auth.signToken({ role: 'tenant', id: customer.id }), tenant });
+  res.json({ success: true, role: 'tenant', token: auth.signToken({ role: 'tenant', id: customer.id, name: customer.name }), tenant });
 }));
 
 app.post('/api/tenant/change-password', asyncHandler(async (req, res) => {
@@ -1468,6 +1482,40 @@ app.post('/api/payments/:id/reminded', asyncHandler(async (req, res) => {
     .eq('id', req.params.id);
   if (error) throw error;
   res.json({ message: 'Reminder recorded' });
+}));
+
+// ==================== EXPORT & AUDIT LOG ====================
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+// Excel download: tenants | payments | expenses | electricity | monthly | backup
+app.get('/api/export/:type', asyncHandler(async (req, res) => {
+  const type = req.params.type;
+  const today = rem.istToday();
+  const month = req.query.month ? String(req.query.month) : undefined;
+  const year = req.query.year ? Number(req.query.year) : undefined;
+  if (month && !rem.MONTH_NAMES.includes(month)) return res.status(400).json({ error: 'Invalid month' });
+  if (req.query.year && !Number.isInteger(year)) return res.status(400).json({ error: 'Invalid year' });
+  if (type === 'monthly' && (!month || !year)) return res.status(400).json({ error: 'month and year are required' });
+
+  const result = await exporter.buildExport(type, { month, year, today: today.iso });
+  if (!result) return res.status(404).json({ error: 'Unknown export type' });
+  const buffer = await exporter.toBuffer(result.sheets);
+
+  await audit.record({ actor: req.user, method: 'GET', path: req.path, ip: req.ip, action: `Downloaded ${type} export (${result.filename})` });
+  res.set({ 'Content-Type': XLSX_TYPE, 'Content-Disposition': `attachment; filename="${result.filename}"`, 'Cache-Control': 'no-store' });
+  res.send(Buffer.from(buffer));
+}));
+
+// Recent activity, newest first. ?role=admin|tenant|cron|unknown  ?before=<id> for the next page
+app.get('/api/audit', asyncHandler(async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 200);
+  let query = supabase.from('audit_log').select('id, created_at, actor_role, actor_name, action, entity, entity_id, details, ip')
+    .order('id', { ascending: false }).limit(limit);
+  if (req.query.role) query = query.eq('actor_role', String(req.query.role));
+  if (req.query.before) query = query.lt('id', Number(req.query.before));
+  const { data, error } = await query;
+  if (error) throw error;
+  res.json({ rows: data || [], next_before: data && data.length === limit ? data[data.length - 1].id : null });
 }));
 
 // ==================== HEALTH CHECK ====================

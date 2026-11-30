@@ -91,3 +91,26 @@ export function printMoveInReceipt(c) {
     <div class="sign"><div>Tenant signature</div><div>Manager signature</div></div>`;
   openPrintable('Move-in ' + c.name, html);
 }
+
+export function printMonthlyReport(r) {
+  const expenseRows = (r.expenses || []).map(e => row(e.category, money(e.total))).join('');
+  const payRows = (r.payments || []).map(p => `<tr><td>${esc(p.customer_name)} <span style="color:#777">${esc(p.room_number || '')}</span></td><td class="r">${money(p.amount)}</td><td class="r">${esc(p.status)}</td></tr>`).join('');
+  const html = `${header('MONTHLY REPORT: ' + String(r.month).toUpperCase() + ' ' + r.year)}
+    <table>
+      ${row('Rent collected', money(r.rentCollected), 'sec')}
+      ${row('Rent pending', money(r.rentPending))}
+      ${row('Total expenses', money(r.totalExpense))}
+      ${row('NET INCOME', money(r.netIncome), 'total')}
+    </table>
+    ${expenseRows ? `<h2>Expenses</h2><table>${expenseRows}</table>` : ''}
+    <h2>Occupancy</h2>
+    <table>
+      ${row('Total beds', esc(r.occupancy.total))}
+      ${row('Occupied', esc(r.occupancy.occupied))}
+      ${row('Vacant', esc(r.occupancy.vacant))}
+      ${row('Active tenants', esc(r.activeCustomers))}
+    </table>
+    <h2>Payments (${(r.payments || []).length})</h2>
+    <table>${payRows || '<tr><td>No payments</td></tr>'}</table>`;
+  openPrintable('Report ' + r.month + ' ' + r.year, html);
+}

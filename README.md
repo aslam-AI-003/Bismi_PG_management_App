@@ -216,3 +216,10 @@ No migration needed.
 - **Income vs Expense** for the last 6 months. Income = rent paid for that bill month; expense = expenses by date.
 - **Occupancy** per month, estimated from tenants' check-in / check-out dates (the app keeps no daily history, so old months are approximate; the current month is exact).
 - **Defaulters**: tenants with unpaid rent past the due date, biggest balance first, with a WhatsApp **Remind** button. Bills still "Under Review" are not counted.
+
+### Export, backup & audit log (v3.7)
+- Run `backend/migrations/008_audit_log.sql`.
+- **Export & Backup** (sidebar): Excel (.xlsx) files for tenants, payments (all or one month), expenses, electricity, the monthly report, and a **Full Backup** with every table in one file. Backup contains Aadhaar and phone numbers: keep it private. Passwords and login hashes are never exported.
+- **Reports → Print / Save PDF** makes a PDF of the monthly report (browser print dialog).
+- **Activity Log** (sidebar): every change (add, edit, delete, payment marked paid, checkout, settings...), admin and tenant logins, failed logins, the daily rent job and data exports, with who did it, when and from which IP. Passwords are never stored and Aadhaar numbers are hidden. It records what was sent, not the old value.
+- Supabase's free plan has no downloadable backups, so download the Full Backup regularly.

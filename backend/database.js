@@ -7,7 +7,7 @@ const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!supabaseUrl || !supabaseServiceKey) {
   throw new Error(
     'Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable. ' +
-    'Set them in backend/.env (local) or the Render dashboard (production).'
+    'Set them in backend/.env (local) or the Vercel project environment variables (production).'
   );
 }
 

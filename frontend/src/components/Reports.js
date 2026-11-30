@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { printMonthlyReport } from '../receipt';
+import { downloadExport } from '../download';
 
 function Reports({ apiUrl }) {
   const [report, setReport] = useState(null);
@@ -13,29 +15,6 @@ function Reports({ apiUrl }) {
       const res = await axios.get(`${apiUrl}/api/reports/monthly/${year}/${month}`);
       setReport(res.data);
     } catch (err) { console.error(err); }
-  };
-
-  const downloadReport = () => {
-    if (!report) return;
-    let content = `BISMI MEN'S PLAZA - Monthly Report\n`;
-    content += `${report.month} ${report.year}\n`;
-    content += `================================\n\n`;
-    content += `INCOME:\n  Rent Collected: ₹${report.rentCollected}\n  Rent Pending: ₹${report.rentPending}\n\n`;
-    content += `EXPENSES:\n`;
-    report.expenses.forEach(e => { content += `  ${e.category}: ₹${e.total}\n`; });
-    content += `  Total Expenses: ₹${report.totalExpense}\n\n`;
-    content += `NET INCOME: ₹${report.netIncome}\n\n`;
-    content += `OCCUPANCY:\n  Total Beds: ${report.occupancy.total}\n  Occupied: ${report.occupancy.occupied}\n  Vacant: ${report.occupancy.vacant}\n`;
-    content += `  Active Tenants: ${report.activeCustomers}\n\n`;
-    content += `PAYMENT DETAILS:\n`;
-    report.payments.forEach(p => { content += `  ${p.customer_name} (${p.room_number}) - ₹${p.amount} [${p.status}]\n`; });
-
-    const blob = new Blob([content], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Report_${report.month}_${report.year}.txt`;
-    a.click();
   };
 
   return (
@@ -114,7 +93,10 @@ function Reports({ apiUrl }) {
             </div>
           </div>
 
-          <button className="btn btn-primary btn-full" onClick={downloadReport}>📥 Download Report</button>
+          <div className="action-buttons">
+            <button className="btn btn-primary" onClick={() => printMonthlyReport(report)}>🧾 Print / Save PDF</button>
+            <button className="btn btn-secondary" onClick={() => downloadExport(apiUrl, 'monthly', { month: report.month, year: report.year }).catch(err => alert('Download failed: ' + err.message))}>📊 Excel</button>
+          </div>
         </>
       )}
     </div>

@@ -22,8 +22,8 @@ const digitsOnly = (v) => String(v || '').replace(/\D/g, '');
 // Tenant default password = last 4 digits of the phone number
 const defaultTenantPassword = (phone) => digitsOnly(phone).slice(-4);
 
-function signToken({ role, id, mustChangePassword = false }) {
-  return jwt.sign({ role, id, mcp: mustChangePassword }, JWT_SECRET, { expiresIn: TOKEN_TTL[role] });
+function signToken({ role, id, name, mustChangePassword = false }) {
+  return jwt.sign({ role, id, name, mcp: mustChangePassword }, JWT_SECRET, { expiresIn: TOKEN_TTL[role] });
 }
 
 // ---------- Login lockout (stored in Supabase so it works across serverless instances) ----------
@@ -90,7 +90,7 @@ function isCronRequest(req) {
 
 function authGate(req, res, next) {
   if (matches(PUBLIC_ROUTES, req.method, req.path)) return next();
-  if (isCronRequest(req)) { req.user = { role: 'cron' }; return next(); }
+  if (isCronRequest(req)) { req.user = { role: 'cron', name: 'System (cron)' }; return next(); }
 
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -102,7 +102,7 @@ function authGate(req, res, next) {
   } catch (e) {
     return res.status(401).json({ error: 'Session expired. Please login again.' });
   }
-  req.user = { role: payload.role, id: payload.id, mustChangePassword: !!payload.mcp };
+  req.user = { role: payload.role, id: payload.id, name: payload.name || null, mustChangePassword: !!payload.mcp };
 
   if (req.user.role === 'admin') {
     if (req.user.mustChangePassword && !(req.method === 'POST' && req.path === '/admin/change-password')) {
