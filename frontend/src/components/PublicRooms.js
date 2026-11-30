@@ -24,7 +24,8 @@ function PublicRooms({ apiUrl }) {
   const sharingLabel = (n) => (n === 1 ? 'Single' : `${n} Sharing`);
 
   const enquiryLink = (r) => {
-    const msg = `Hi, I saw ${hostel.name} online. I'm interested in a bed in ${r.room_number} (${sharingLabel(r.sharing_type)}, ${r.room_type}, ₹${r.rent_per_bed}/month). Is it available?`;
+    const price = Number(r.rent_per_bed) > 0 ? `, ₹${r.rent_per_bed}/month` : '';
+    const msg = `Hi, I saw ${hostel.name} online. I'm interested in a bed in ${r.room_number} (${sharingLabel(r.sharing_type)}, ${r.room_type}${price}). Is it available? Please share the rent details.`;
     return `https://wa.me/91${hostel.phone}?text=${encodeURIComponent(msg)}`;
   };
 
@@ -50,7 +51,9 @@ function PublicRooms({ apiUrl }) {
             <div className="pub-body">
               <div className="pub-title">
                 <h3>{r.room_number}</h3>
-                <span className="pub-rent">₹{Number(r.rent_per_bed).toLocaleString('en-IN')} <small>/ bed / month</small></span>
+                {Number(r.rent_per_bed) > 0
+                  ? <span className="pub-rent">₹{Number(r.rent_per_bed).toLocaleString('en-IN')} <small>/ bed / month</small></span>
+                  : <span className="pub-rent"><small>Ask for rent</small></span>}
               </div>
               <div className="pub-meta">
                 <span className="pub-tag">{sharingLabel(r.sharing_type)}</span>
