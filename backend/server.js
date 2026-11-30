@@ -521,12 +521,20 @@ app.get('/api/payments', asyncHandler(async (req, res) => {
 app.post('/api/payments', asyncHandler(async (req, res) => {
   const { customer_id, amount, payment_type, payment_method, payment_date, due_date, month, year, status, late_fee, notes } = req.body;
   const invoice_number = 'INV-' + Date.now();
+
+  // Unpaid bills need a due date so reminders work
+  let finalDueDate = due_date || null;
+  const monthIndex = rem.MONTH_NAMES.indexOf(month);
+  if (!finalDueDate && (status || 'Paid') !== 'Paid' && monthIndex >= 0 && year) {
+    const cfg = rem.readConfig(await loadSettings());
+    finalDueDate = rem.dueDateFor(Number(year), monthIndex, cfg.dueDay);
+  }
   
   const { data, error } = await supabase
     .from('payments')
     .insert({
       customer_id, amount, payment_type: payment_type || 'Rent',
-      payment_method: payment_method || 'Cash', payment_date, due_date,
+      payment_method: payment_method || 'Cash', payment_date, due_date: finalDueDate,
       month, year, status: status || 'Paid', invoice_number,
       late_fee: late_fee || 0, notes
     })
@@ -613,6 +621,9 @@ app.post('/api/payments/:id/review', asyncHandler(async (req, res) => {
   res.json({ message: action === 'paid' ? 'Marked as Paid' : 'Marked as Unpaid' });
 }));
 
+// Bills created by the manual form use 'Rent + EB'; the generator uses 'Rent'. Either counts as this month's rent.
+const RENT_TYPES = ['Rent', 'Rent + EB'];
+
 async function loadSettings() {
   const { data } = await supabase.from('settings').select('key, value');
   const settings = {};
@@ -628,7 +639,7 @@ async function generateRent(month, year) {
   const due_date = rem.dueDateFor(year, monthIndex, cfg.dueDay);
 
   const { data: activeCustomers } = await supabase.from('customers').select('id, monthly_rent').eq('status', 'Active').gt('monthly_rent', 0);
-  const { data: existing } = await supabase.from('payments').select('customer_id').eq('month', month).eq('year', year).eq('payment_type', 'Rent');
+  const { data: existing } = await supabase.from('payments').select('customer_id').eq('month', month).eq('year', year).in('payment_type', RENT_TYPES);
   const haveBill = new Set((existing || []).map(p => p.customer_id));
 
   const rows = (activeCustomers || []).filter(c => !haveBill.has(c.id)).map(c => ({
@@ -1198,8 +1209,7 @@ app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
   const { data: pending, error } = await supabase
     .from('payments')
     .select('*, customers(name, phone, status, rooms(room_number))')
-    .eq('status', 'Pending')
-    .not('due_date', 'is', null);
+    .eq('status', 'Pending');
   if (error) throw error;
 
   const hostelName = settings.hostel_name || "BISMI MEN'S PLAZA";
@@ -1210,6 +1220,12 @@ app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
   for (const payment of pending || []) {
     const c = payment.customers;
     if (!c || c.status !== 'Active' || !c.phone) continue;
+    // Older bills (added by hand) may have no due date: use the due day of their month
+    if (!payment.due_date) {
+      const mi = rem.MONTH_NAMES.indexOf(payment.month);
+      if (mi < 0 || !payment.year) continue;
+      payment.due_date = rem.dueDateFor(Number(payment.year), mi, cfg.dueDay);
+    }
     const result = rem.reminderStage(payment, today.iso, cfg);
     if (!result) continue;
 
