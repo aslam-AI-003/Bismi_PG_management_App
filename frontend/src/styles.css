@@ -1116,3 +1116,12 @@ body {
 .stepper{display:flex;align-items:center;gap:10px}
 .stepper button{width:40px;height:40px;border-radius:50%;border:1px solid #1a6b3c;background:#fff;color:#1a6b3c;font-size:22px;cursor:pointer}
 .stepper strong{min-width:30px;text-align:center;font-size:20px}
+
+/* ===== Pay card ===== */
+.pay-section{border-top:1px solid #e5e5e5;margin-top:14px;padding-top:12px}
+.pay-section h4{margin:0 0 6px;font-size:14px}
+.pay-row{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px}
+.pay-label{flex:0 0 78px;color:#666;font-size:12px}
+.pay-row strong{flex:1;word-break:break-all}
+.pay-hint{font-size:12px;color:#777;margin:6px 0 0}
+.pay-card details summary{cursor:pointer;font-size:13px;color:#1a6b3c;padding:6px 0}

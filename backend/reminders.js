@@ -47,7 +47,7 @@ function formatDue(dateISO) {
   return `${d} ${MONTH_NAMES[m - 1].slice(0, 3)}`;
 }
 
-function buildMessage({ name, payment, stage, days, hostelName, upiId, paymentPhone }) {
+function buildMessage({ name, payment, stage, days, hostelName, upiId, paymentPhone, bank = '' }) {
   const rentMatch = payment.notes?.match(/Rent: ₹(\d+)/);
   const ebMatch = payment.notes?.match(/EB: ₹(\d+)/);
   const rent = rentMatch ? rentMatch[1] : payment.amount;
@@ -60,15 +60,28 @@ function buildMessage({ name, payment, stage, days, hostelName, upiId, paymentPh
     overdue: `Unga rent ${days} naal overdue aagiduchu. Yen innum rent pay pannala? 🙏`
   }[stage];
 
-  return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${payment.month} ${payment.year}\n\n${opening}\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+  return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${payment.month} ${payment.year}\n\n${opening}\n\n💰 Rent: ₹${rent}\n⚡ EB: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${upiId}${bank}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
 }
 
 // First message when a bill is created: what is due and by when.
-function buildBillMessage({ name, month, year, rentDue, ebDue, totalDue, dueDateISO, hostelName, upiId, paymentPhone }) {
+function buildBillMessage({ name, month, year, rentDue, ebDue, totalDue, dueDateISO, hostelName, upiId, paymentPhone, bank = '' }) {
   const lines = [];
   if (rentDue > 0) lines.push(`💰 Rent: ₹${rentDue}`);
   if (ebDue > 0) lines.push(`⚡ EB: ₹${ebDue}`);
-  return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${month} ${year} bill\n\n${lines.join('\n')}\n━━━━━━━━━━━━\n📊 *Total: ₹${totalDue}*\n🗓️ Due date: ${formatDue(dueDateISO)}\n\n💳 UPI: ${upiId}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+  return `Hi ${name},\n\n🏠 *${hostelName}*\n📅 ${month} ${year} bill\n\n${lines.join('\n')}\n━━━━━━━━━━━━\n📊 *Total: ₹${totalDue}*\n🗓️ Due date: ${formatDue(dueDateISO)}\n\n💳 UPI: ${upiId}${bank}\n📱 Phone: ${paymentPhone}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
 }
 
-module.exports = { istToday, readConfig, dueDateFor, reminderStage, buildMessage, buildBillMessage, daysBetween, MONTH_NAMES };
+// UPI apps refuse links / gallery QR for personal accounts above this amount, so bigger bills also get bank details
+const UPI_LINK_LIMIT = 2000;
+
+function hasBank(settings) {
+  return settings.bank_show === 'true' && !!settings.bank_account_number && !!settings.bank_ifsc && !!settings.bank_account_name;
+}
+
+// One WhatsApp line with the bank account, only when the amount is above the UPI limit and the owner turned bank transfer on
+function bankLine(settings, amount) {
+  if (!(Number(amount) > UPI_LINK_LIMIT) || !hasBank(settings)) return '';
+  return `\n🏦 A/c: ${settings.bank_account_number} | IFSC: ${settings.bank_ifsc} | ${settings.bank_account_name}`;
+}
+
+module.exports = { UPI_LINK_LIMIT, hasBank, bankLine, istToday, readConfig, dueDateFor, reminderStage, buildMessage, buildBillMessage, daysBetween, MONTH_NAMES };

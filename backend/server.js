@@ -200,7 +200,7 @@ app.get('/api/dashboard/analytics', asyncHandler(async (req, res) => {
   const defaulters = analytics.buildDefaulters({ pendingPayments: pending || [], todayISO: today.iso, dueDay: cfg.dueDay })
     .map(d => {
       const phone = auth.digitsOnly(d.phone).slice(-10);
-      const message = `Hi ${d.name},\n\n🏠 *${hostel}*\n\nUnga pending rent ₹${d.total_due} (${d.months.join(', ')}) innum pay aagala. Yen innum pay pannala? 🙏\n\n💳 UPI: ${upi}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+      const message = `Hi ${d.name},\n\n🏠 *${hostel}*\n\nUnga pending rent ₹${d.total_due} (${d.months.join(', ')}) innum pay aagala. Yen innum pay pannala? 🙏\n\n💳 UPI: ${upi}${rem.bankLine(settings, d.total_due)}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
       return { ...d, phone, whatsapp_link: phone ? `https://wa.me/91${phone}?text=${encodeURIComponent(message)}` : null };
     });
 
@@ -922,9 +922,14 @@ app.post('/api/payments/proof', upload.single('proof'), asyncHandler(async (req,
 
   const path = await saveFile(`payment-proofs/${customer.id}`, req.file);
   const proofFields = { proof_url: path, proof_uploaded_at: new Date().toISOString(), status: 'Under Review', payment_method: 'UPI' };
+  // Optional bank / UPI reference number (UTR) typed by the tenant, so the owner can match it with the bank statement
+  const ref = String(req.body.payment_ref || '').trim().replace(/[^A-Za-z0-9 \-_/]/g, '').slice(0, 40);
 
-    if (targets.length > 0) {
-    const { error } = await supabase.from('payments').update(proofFields).in('id', targets.map(p => p.id));
+      if (targets.length > 0) {
+    let { error } = await supabase.from('payments').update(ref ? { ...proofFields, payment_ref: ref } : proofFields).in('id', targets.map(p => p.id));
+    if (error && ref && error.code === '42703') {       // migration 012 not run yet: save the screenshot without the reference
+      ({ error } = await supabase.from('payments').update(proofFields).in('id', targets.map(p => p.id)));
+    }
     if (error) throw error;
     return res.json({ id: targets[0].id, bills: targets.length, message: 'Screenshot submitted. Waiting for admin confirmation.' });
   }
@@ -1271,15 +1276,32 @@ app.put('/api/settings', asyncHandler(async (req, res) => {
       return res.status(400).json({ error: 'Phone number must have 10 digits' });
     }
   }
-  if ('hostel_name' in updates && String(updates.hostel_name).trim().length === 0) {
+    if ('hostel_name' in updates && String(updates.hostel_name).trim().length === 0) {
     return res.status(400).json({ error: 'Hostel name cannot be empty' });
+  }
+  // Bank account (shown to tenants for rent transfers): check the format before it is saved
+  if ('bank_account_number' in updates && updates.bank_account_number !== '' && !/^\d{9,18}$/.test(String(updates.bank_account_number).replace(/\s/g, ''))) {
+    return res.status(400).json({ error: 'Account number must be 9 to 18 digits' });
+  }
+  if ('bank_ifsc' in updates && updates.bank_ifsc !== '' && !/^[A-Za-z]{4}0[A-Za-z0-9]{6}$/.test(String(updates.bank_ifsc).trim())) {
+    return res.status(400).json({ error: 'IFSC looks wrong. It has 4 letters, then 0, then 6 letters or digits (example HSBC0600002)' });
+  }
+  if ('bank_account_name' in updates && updates.bank_account_name !== '' && !/^[A-Za-z][A-Za-z .'-]{1,59}$/.test(String(updates.bank_account_name).trim())) {
+    return res.status(400).json({ error: 'Account holder name: letters only, 2 to 60 characters' });
+  }
+  if ('bank_show' in updates && !['true', 'false'].includes(String(updates.bank_show))) {
+    return res.status(400).json({ error: 'bank_show must be true or false' });
   }
   for (const k of Object.keys(updates)) {
     if (typeof updates[k] === 'string') updates[k] = updates[k].trim().slice(0, 200);
   }
-  for (const k of ['payment_phone', 'owner_phone']) {
+    for (const k of ['payment_phone', 'owner_phone']) {
     if (updates[k]) updates[k] = auth.digitsOnly(updates[k]).slice(-10); // digits only: used in wa.me links
   }
+  if (updates.bank_account_number) updates.bank_account_number = String(updates.bank_account_number).replace(/\s/g, '');
+  if (updates.bank_ifsc) updates.bank_ifsc = String(updates.bank_ifsc).toUpperCase();
+  // The Activity Log lists which settings changed, never their values (bank details are private)
+  req.auditDetails = { changed: Object.keys(updates).filter(k => !isSecretSetting(k)) };
   for (const [key, value] of Object.entries(updates)) {
     if (isSecretSetting(key)) continue; // admin credentials are managed via /api/admin/change-password
     await supabase.from('settings').upsert({ key, value }, { onConflict: 'key' });
@@ -1372,6 +1394,10 @@ app.get('/api/tenant/:id', asyncHandler(async (req, res) => {
       upi_id: settingsObj.upi_id || '',
       payment_phone: settingsObj.payment_phone || '',
       owner_phone: settingsObj.owner_phone || settingsObj.payment_phone || '',
+            bank: rem.hasBank(settingsObj) ? {
+        account_name: settingsObj.bank_account_name, account_number: settingsObj.bank_account_number,
+        ifsc: settingsObj.bank_ifsc, bank_name: settingsObj.bank_name || '', branch: settingsObj.bank_branch || ''
+      } : null,
       payment_qr_mode: settingsObj.payment_qr_mode === 'image' && settingsObj.payment_qr_url ? 'image' : 'auto',
       payment_qr_url: settingsObj.payment_qr_mode === 'image' ? (settingsObj.payment_qr_url || '') : ''
     }
@@ -1778,7 +1804,7 @@ app.get('/api/reminders/pending', asyncHandler(async (req, res) => {
     const result = rem.reminderStage(payment, today.iso, cfg);
     if (!result) continue;
 
-    const message = rem.buildMessage({ name: c.name, payment, stage: result.stage, days: result.days, hostelName, upiId, paymentPhone });
+    const message = rem.buildMessage({ name: c.name, payment, stage: result.stage, days: result.days, hostelName, upiId, paymentPhone, bank: rem.bankLine(settings, payment.amount) });
     const phone = auth.digitsOnly(c.phone).slice(-10);
     reminders.push({
       payment_id: payment.id, name: c.name, phone, room: c.rooms?.room_number || '',
@@ -1855,7 +1881,7 @@ app.get('/api/billing/:year/:month', asyncHandler(async (req, res) => {
     const link = due.length && phone
       ? `https://wa.me/91${phone}?text=${encodeURIComponent(rem.buildBillMessage({
           name: t.name, month, year, rentDue, ebDue, totalDue: rentDue + ebDue, dueDateISO,
-          hostelName, upiId: settings.upi_id || '', paymentPhone: settings.payment_phone || ''
+          hostelName, upiId: settings.upi_id || '', paymentPhone: settings.payment_phone || '', bank: rem.bankLine(settings, rentDue + ebDue)
         }))}`
       : null;
 

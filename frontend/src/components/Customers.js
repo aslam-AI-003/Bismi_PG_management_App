@@ -3,6 +3,7 @@ import axios from 'axios';
 import { compressImage, isPdfUrl } from '../imageUtils';
 import Checkout from './Checkout';
 import MoveTenant from './MoveTenant';
+import { bankLine } from '../payInfo';
 import { printSettlementReceipt, printMoveInReceipt } from '../receipt';
 
 function Customers({ apiUrl, onViewProfile }) {
@@ -145,7 +146,7 @@ function Customers({ apiUrl, onViewProfile }) {
   };
 
   const sendWhatsAppReminder = (customer) => {
-    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: ${settings.upi_id || ''}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+    const message = `Hi ${customer.name},\n\n🏠 *BISMI MEN'S PLAZA*\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${customer.monthly_rent}\n\n💳 UPI: ${settings.upi_id || ''}${bankLine(settings, customer.monthly_rent)}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     const cleanPhone = customer.phone.replace(/\D/g, '');
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
   };

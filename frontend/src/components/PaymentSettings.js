@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
-import UpiPay from './UpiPay';
+import PayCard from './PayCard';
 import { readUpiFromQr } from '../qrScan';
 import { compressImage } from '../imageUtils';
 
-const FIELDS = ['upi_id', 'payment_phone', 'owner_phone', 'hostel_name', 'hostel_address', 'payment_qr_mode'];
+const FIELDS = ['upi_id', 'payment_phone', 'owner_phone', 'hostel_name', 'hostel_address', 'payment_qr_mode',
+  'bank_account_name', 'bank_account_number', 'bank_ifsc', 'bank_name', 'bank_branch', 'bank_show'];
 
 // Owner edits the UPI ID, phone numbers, hostel name and the QR tenants see, without a developer.
 function PaymentSettings({ apiUrl }) {
@@ -17,12 +18,16 @@ function PaymentSettings({ apiUrl }) {
   const [message, setMessage] = useState('');
   const [qrError, setQrError] = useState('');
   const [qrMessage, setQrMessage] = useState('');
+  const [acctConfirm, setAcctConfirm] = useState('');   // typed twice to catch a wrong digit
+  const [previewAmount, setPreviewAmount] = useState(4300);
 
   const load = useCallback(async () => {
     try {
       const res = await axios.get(`${apiUrl}/api/settings`);
       const values = Object.fromEntries(FIELDS.map(k => [k, res.data[k] || '']));
       if (values.payment_qr_mode !== 'image') values.payment_qr_mode = 'auto';
+      if (values.bank_show !== 'true') values.bank_show = 'false';
+      setAcctConfirm(values.bank_account_number);
       setForm(values);
       setSaved(values);
       setQrUrl(res.data.payment_qr_url || '');
@@ -37,8 +42,16 @@ function PaymentSettings({ apiUrl }) {
   const set = (k, v) => { setMessage(''); setForm({ ...form, [k]: v }); };
 
   const save = async () => {
-    setSaving(true);
     setError('');
+    if (form.bank_account_number !== saved.bank_account_number && form.bank_account_number !== acctConfirm) {
+      setError('Account number rendu idathulayum same-ah irukkanum. Thirumba paarunga.');
+      return;
+    }
+    if (form.bank_show === 'true' && (!form.bank_account_number || !form.bank_ifsc || !form.bank_account_name)) {
+      setError('Bank transfer kaattanum-na account holder name, account number, IFSC moonum venum.');
+      return;
+    }
+    setSaving(true);
     try {
       const body = Object.fromEntries(changed.map(k => [k, form[k].trim()]));
       const res = await axios.put(`${apiUrl}/api/settings`, body);
@@ -119,6 +132,42 @@ function PaymentSettings({ apiUrl }) {
           <input type="text" value={form.hostel_address} onChange={e => set('hostel_address', e.target.value)} />
         </div>
 
+        <div className="pay-section" style={{marginTop: '4px'}}>
+          <h4>🏦 Bank account (IMPS / NEFT)</h4>
+          <p className="pay-hint" style={{marginBottom: '8px'}}>UPI-la ₹2,000-ku mela anupa mudiyaadhavangalukku. Tenants login-la mattum paarpaanga. Save panna munnadi unga account-lendhu <strong>₹1 transfer panni</strong> details sariyaanu check pannunga.</p>
+          <div className="form-group">
+            <label>Account holder name (bank-la irukkura padi)</label>
+            <input type="text" value={form.bank_account_name} onChange={e => set('bank_account_name', e.target.value)} />
+          </div>
+          <div className="form-row">
+            <div className="form-group">
+              <label>Account number</label>
+              <input type="text" inputMode="numeric" value={form.bank_account_number} onChange={e => set('bank_account_number', e.target.value.replace(/[^\d]/g, ''))} />
+            </div>
+            <div className="form-group">
+              <label>Account number (thirumba)</label>
+              <input type="text" inputMode="numeric" value={acctConfirm} onChange={e => setAcctConfirm(e.target.value.replace(/[^\d]/g, ''))} />
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="form-group">
+              <label>IFSC</label>
+              <input type="text" value={form.bank_ifsc} onChange={e => set('bank_ifsc', e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} placeholder="HSBC0600002" maxLength={11} autoCapitalize="characters" />
+            </div>
+            <div className="form-group">
+              <label>Bank</label>
+              <input type="text" value={form.bank_name} onChange={e => set('bank_name', e.target.value)} placeholder="HSBC" />
+            </div>
+          </div>
+          <div className="form-group">
+            <label>Branch</label>
+            <input type="text" value={form.bank_branch} onChange={e => set('bank_branch', e.target.value)} placeholder="Teynampet" />
+          </div>
+          <label style={{display: 'flex', gap: '8px', fontWeight: 'normal', margin: '6px 0 12px'}}>
+            <input type="checkbox" checked={form.bank_show === 'true'} onChange={e => set('bank_show', e.target.checked ? 'true' : 'false')} />
+            <span>Tenants-ku bank transfer details kaattu</span>
+          </label>
+        </div>
         <div className="form-group">
           <label>QR code tenants see</label>
           <label style={{display: 'flex', gap: '8px', alignItems: 'flex-start', fontWeight: 'normal', margin: '6px 0'}}>
@@ -154,8 +203,21 @@ function PaymentSettings({ apiUrl }) {
 
       <div className="detail-card">
         <h3 className="section-title">Tenant ippadi paarpaanga</h3>
-        <p style={{fontSize: '12px', color: '#666'}}>Saved settings padi. {saved.payment_qr_mode === 'image' ? 'Unga QR image.' : 'Auto QR (amount-oda).'} Unga phone-la scan panni, unga peyar varudhaanu check pannunga.</p>
-        <UpiPay upiId={saved.upi_id} name={saved.hostel_name} mode={saved.payment_qr_mode} qrImageUrl={qrUrl} />
+        <p style={{fontSize: '12px', color: '#666'}}>Saved settings padi. Bill amount maathi paarunga: ₹2,000 varai UPI QR + button, adhukku mela UPI ID + bank transfer mudhala.</p>
+        <div style={{display: 'flex', gap: '8px', margin: '8px 0'}}>
+          {[1500, 4300].map(a => <button key={a} className={`filter-tab ${previewAmount === a ? 'active' : ''}`} onClick={() => setPreviewAmount(a)}>₹{a.toLocaleString('en-IN')}</button>)}
+        </div>
+        {saved.bank_show !== 'true' && <p className="m-warn" style={{margin: '4px 0'}}>Bank transfer ippo tenants-ku kaattala ("Tenants-ku bank transfer details kaattu" tick pannitu Save pannunga).</p>}
+        <PayCard
+          hostel={{
+            name: saved.hostel_name, upi_id: saved.upi_id, payment_qr_mode: saved.payment_qr_mode, payment_qr_url: qrUrl,
+            bank: saved.bank_show === 'true' && saved.bank_account_number && saved.bank_ifsc && saved.bank_account_name
+              ? { account_name: saved.bank_account_name, account_number: saved.bank_account_number, ifsc: saved.bank_ifsc, bank_name: saved.bank_name, branch: saved.bank_branch }
+              : null
+          }}
+          amount={previewAmount}
+          note="Preview"
+        />
       </div>
     </div>
   );

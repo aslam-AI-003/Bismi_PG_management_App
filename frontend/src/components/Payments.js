@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
+import { bankLine } from '../payInfo';
 
 function Payments({ apiUrl }) {
   const [payments, setPayments] = useState([]);
@@ -119,7 +120,7 @@ function Payments({ apiUrl }) {
     const rent = rentMatch ? rentMatch[1] : payment.amount;
     const eb = ebMatch ? ebMatch[1] : '0';
     
-    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${settings.upi_id || ''}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
+    const message = `Hi ${payment.customer_name},\n\n🏠 *BISMI MEN'S PLAZA*\n📅 ${payment.month} ${payment.year}\n\nUnga rent innum pay aagala. Yen innum pay pannala? 🙏\n\n💰 Rent: ₹${rent}\n⚡ EB Charge: ₹${eb}\n━━━━━━━━━━━━\n📊 *Total Due: ₹${payment.amount}*\n\n💳 UPI: ${settings.upi_id || ''}${bankLine(settings, payment.amount)}\n📱 Phone: ${settings.payment_phone || ''}\n\nPay panni, app-la payment screenshot upload pannidunga.\nThank you!`;
     
     const cleanPhone = payment.customer_phone?.replace(/\D/g, '') || '';
     window.open(`https://wa.me/91${cleanPhone}?text=${encodeURIComponent(message)}`, '_blank');
@@ -295,6 +296,7 @@ function Payments({ apiUrl }) {
                 <strong>{p.customer_name}</strong>
                 <span className="list-subtitle">{p.room_number} | {p.month} {p.year}</span>
                 {p.notes && <span className="list-subtitle">{p.notes}</span>}
+                {p.payment_ref && <span className="list-subtitle">🔖 Ref: {p.payment_ref}</span>}
                 {p.proof_url && (
                   <a href={p.proof_url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="list-subtitle" style={{color: '#1976d2'}}>
                     📎 View payment screenshot

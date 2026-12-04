@@ -11,7 +11,7 @@ export function upiLink({ upiId, name, amount, note }) {
 }
 
 // QR code + UPI ID + Pay button. Without an amount it is a plain "scan to pay" QR.
-function UpiPay({ upiId, name, amount, note, mode, qrImageUrl }) {
+function UpiPay({ upiId, name, amount, note, mode, qrImageUrl, hideButton }) {
   if (!upiId) {
     return <p className="empty-text">UPI payment is not set up yet. Please ask the owner.</p>;
   }
@@ -37,7 +37,7 @@ function UpiPay({ upiId, name, amount, note, mode, qrImageUrl }) {
       )}
       {Number(amount) > 0 && <p style={{margin: '2px 0', fontWeight: 'bold', fontSize: '18px'}}>₹{Number(amount).toLocaleString('en-IN')}</p>}
       <p style={{margin: '2px 0 8px', fontSize: '13px'}}>UPI ID: <strong>{upiId}</strong> <button type="button" className="btn-sm btn-secondary" onClick={copy}>📋 Copy</button></p>
-      {Number(amount) > 0 && (
+      {Number(amount) > 0 && !hideButton && (
         <a href={link} className="btn btn-pay btn-full">💳 Pay ₹{Number(amount).toLocaleString('en-IN')} via UPI app</a>
       )}
     </div>

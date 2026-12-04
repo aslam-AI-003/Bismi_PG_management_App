@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import ChangePassword from './ChangePassword';
-import UpiPay from './UpiPay';
+import PayCard from './PayCard';
 import { compressImage, MAX_UPLOAD_BYTES, isPdfUrl } from '../imageUtils';
 import { printPaymentReceipt } from '../receipt';
 
@@ -14,6 +14,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const [editForm, setEditForm] = useState({});
   const [uploading, setUploading] = useState(false);
   const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [payRef, setPayRef] = useState('');   // optional UTR / reference number typed with the screenshot
   const [issueForm, setIssueForm] = useState({ title: '', description: '', category: 'General', priority: 'Normal' });
 
   useEffect(() => {
@@ -119,6 +120,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
         const formData = new FormData();
         formData.append('proof', file);
         if (paymentId) formData.append('payment_id', paymentId);
+        if (payRef.trim()) formData.append('payment_ref', payRef.trim());
         const res = await axios.post(`${apiUrl}/api/payments/proof`, formData, {
           headers: { 'Content-Type': 'multipart/form-data' }
         });
@@ -331,7 +333,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <p><strong>UPI ID:</strong> {profile.hostel.upi_id}</p>
               <p><strong>Phone:</strong> {profile.hostel.payment_phone}</p>
               {dueInfo.dateText && <p><strong>Due Date:</strong> {dueInfo.dateText}</p>}
-              {pendingTotal > 0 && <UpiPay upiId={profile.hostel.upi_id} name={profile.hostel.name} mode={profile.hostel.payment_qr_mode} qrImageUrl={profile.hostel.payment_qr_url} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
+              {pendingTotal > 0 && <PayCard hostel={profile.hostel} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
               {currentMonthPayment?.status === 'Under Review' ? (
                 <p style={{marginTop: '10px', padding: '8px', background: '#e3f2fd', borderRadius: '6px', fontSize: '13px'}}>
                   🔎 Screenshot received. Waiting for admin to confirm your payment.
@@ -340,6 +342,9 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
                 <p style={{marginTop: '10px', fontSize: '13px', color: '#555'}}>
                   Pay panna piragu screenshot upload pannunga. Admin confirm panna "Paid" aagum.
                 </p>
+              )}
+              {currentMonthPayment?.status !== 'Paid' && (
+                <input type="text" placeholder="UTR / reference number (optional)" value={payRef} onChange={e => setPayRef(e.target.value)} maxLength={40} style={{width: '100%', marginTop: '8px', padding: '10px', border: '1px solid #ccc', borderRadius: '8px', boxSizing: 'border-box'}} />
               )}
               {currentMonthPayment?.status !== 'Paid' && (
                 <button className="btn btn-secondary btn-full" onClick={() => uploadProof(currentMonthPayment?.id)} disabled={uploading} style={{marginTop: '8px'}}>
@@ -424,7 +429,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <h3 className="section-title">💳 Pay Now</h3>
               <p>UPI: <strong>{profile.hostel.upi_id}</strong></p>
               <p>Phone: <strong>{profile.hostel.payment_phone}</strong></p>
-              {pendingTotal > 0 && <UpiPay upiId={profile.hostel.upi_id} name={profile.hostel.name} mode={profile.hostel.payment_qr_mode} qrImageUrl={profile.hostel.payment_qr_url} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
+              {pendingTotal > 0 && <PayCard hostel={profile.hostel} amount={pendingTotal} note={`${currentMonth} ${currentYear} rent`} />}
               <a href={`https://wa.me/91${profile.hostel.payment_phone}?text=${encodeURIComponent(`Hi, I have paid ₹${pendingTotal || monthTotals.total} for BISMI MEN'S PLAZA.\nName: ${tenant.name}\nRoom: ${tenant.room_number}\nMonth: ${currentMonth} ${currentYear}`)}`} 
                  className="btn btn-whatsapp btn-full" target="_blank" rel="noreferrer" style={{marginTop: '8px'}}>
                 📱 Notify Payment via WhatsApp
@@ -437,6 +442,9 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
                 <p style={{marginTop: '10px', fontSize: '13px', color: '#555'}}>
                   Pay panna piragu screenshot upload pannunga. Admin confirm panna "Paid" aagum.
                 </p>
+              )}
+              {currentMonthPayment?.status !== 'Paid' && (
+                <input type="text" placeholder="UTR / reference number (optional)" value={payRef} onChange={e => setPayRef(e.target.value)} maxLength={40} style={{width: '100%', marginTop: '8px', padding: '10px', border: '1px solid #ccc', borderRadius: '8px', boxSizing: 'border-box'}} />
               )}
               {currentMonthPayment?.status !== 'Paid' && (
                 <button className="btn btn-secondary btn-full" onClick={() => uploadProof(currentMonthPayment?.id)} disabled={uploading} style={{marginTop: '8px'}}>

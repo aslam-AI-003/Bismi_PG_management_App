@@ -272,3 +272,10 @@ No migration needed.
 - **Delete room** is refused while tenants live in it; a popup lists them with **Move** buttons. An empty room is deleted with its beds (its old electricity readings go too, they stay in the Full Backup).
 - **Move tenant** (tenant page: 🔁 Move room / bed, or the bed card): pick a room and an empty bed; the rent stays the same unless you choose the new room's rent. The new bed is taken first and the old one freed, so a bed can never end up with two tenants.
 - Every change is written to the Activity Log in plain words.
+
+### Payment screen redesign: bank transfer, UPI ID, UTR (v4.4)
+- Run `backend/migrations/012_payment_reference.sql` (optional UTR column; screenshots still work without it).
+- **Payment Details → Bank account**: holder name, account number (typed twice), IFSC, bank, branch, and a switch **Tenants-ku bank transfer details kaattu**. Saved in the `settings` table, never in the code. The Activity Log records that bank details changed, not the values. Send ₹1 from your own account first to confirm the details.
+- **Tenant Pay card**: bills up to ₹2,000 show the UPI QR and the Pay button as before. **Above ₹2,000** UPI apps refuse payment links and gallery QR codes for personal accounts, so the card leads with the UPI ID (copy and paste into the UPI app) and the bank account (copy buttons), and keeps the QR folded away for scanning from another phone.
+- Tenants can type an optional **UTR / reference number** with the screenshot. It shows next to the screenshot in Payments → Review so you can match it with the bank statement.
+- WhatsApp reminders and bill messages for amounts above ₹2,000 get one extra line with the bank account when the switch is on. The group announcement never contains bank details.
