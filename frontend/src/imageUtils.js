@@ -20,3 +20,6 @@ export async function compressImage(file, maxDim = 1600, quality = 0.8) {
 }
 
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+// Stored files can be photos or PDFs (for example an e-Aadhaar). Signed URLs end with the file name then ?token=...
+export const isPdfUrl = (url) => /\.pdf(\?|$)/i.test(url || '');

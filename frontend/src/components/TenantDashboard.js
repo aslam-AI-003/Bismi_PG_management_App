@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import ChangePassword from './ChangePassword';
 import UpiPay from './UpiPay';
-import { compressImage, MAX_UPLOAD_BYTES } from '../imageUtils';
+import { compressImage, MAX_UPLOAD_BYTES, isPdfUrl } from '../imageUtils';
 import { printPaymentReceipt } from '../receipt';
 
 function TenantDashboard({ apiUrl, tenant, onLogout }) {
@@ -73,7 +73,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
   const uploadPhoto = async (type) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = 'image/*';
+    input.accept = type === 'photo' ? 'image/*' : 'image/*,application/pdf'; // the ID proof can also be a PDF (e-Aadhaar)
     // No "capture" here: the phone then offers Camera, Gallery and Files
     input.onchange = async (e) => {
       const picked = e.target.files[0];
@@ -312,7 +312,9 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
               <h3 className="section-title">📄 ID Proof</h3>
               {profile.tenant.id_proof_photo ? (
                 <div style={{textAlign: 'center'}}>
-                  <img src={profile.tenant.id_proof_photo} alt="ID Proof" style={{maxWidth: '100%', maxHeight: '200px', borderRadius: '8px', border: '1px solid #ddd'}} />
+                  {isPdfUrl(profile.tenant.id_proof_photo)
+                    ? <a className="btn btn-secondary" href={profile.tenant.id_proof_photo} target="_blank" rel="noreferrer">📄 Open ID proof (PDF)</a>
+                    : <img src={profile.tenant.id_proof_photo} alt="ID Proof" style={{maxWidth: '100%', maxHeight: '200px', borderRadius: '8px', border: '1px solid #ddd'}} />}
                   <p style={{color: 'green', fontSize: '13px'}}>✅ ID Proof uploaded</p>
                 </div>
               ) : (

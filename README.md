@@ -258,6 +258,6 @@ No migration needed (uses the public `room-photos` bucket from migration 007).
 - **Editing a tenant**: the form loads the latest saved data, and only the fields you changed are saved, so nothing the tenant saved meanwhile is overwritten. Two Active tenants cannot end up on the same phone number; tenant login stops with a clear message if it ever happens.
 - **Recent changes** on each tenant page: who changed what, from → to, and when (works for tenant self-edits too). Changes made by the tenant are listed as "Tenant updated own profile: emergency name (empty) → ...".
 - Admin tenant page shows the photo (admin can change it), Emergency Name and Phone separately with a call link. **View Profile** now shows photo, email, address and emergency contact.
-- Tenant photo / ID proof upload: the phone offers Camera, Gallery and Files (it was forced to the camera).
+- Tenant photo / ID proof upload: the phone offers Camera, Gallery and Files (it was forced to the camera). The ID proof can also be a PDF (e-Aadhaar); the profile photo must be an image.
 - **Issues**: shows who raised it with photo, phone, call and WhatsApp buttons, room and bed. The menu shows a red count of open issues.
 - **Password show / hide** (👁) on admin login, tenant login and change-password.
