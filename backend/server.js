@@ -14,6 +14,7 @@ const analytics = require('./analytics');
 const audit = require('./audit');
 const exporter = require('./exporter');
 const billing = require('./billing');
+const cc = require('./customerChanges');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -427,8 +428,23 @@ app.get('/api/customers/:id', asyncHandler(async (req, res) => {
 }));
 
 app.post('/api/customers', asyncHandler(async (req, res) => {
-  const { name, phone, email, emergency_contact, emergency_name, aadhaar_number, address, room_id, bed_id, check_in_date, security_deposit, monthly_rent, notes } = req.body;
-  
+  const body = req.body || {};
+  const { email, emergency_contact, emergency_name, aadhaar_number, address, room_id, bed_id, check_in_date, security_deposit, monthly_rent, notes } = body;
+  const name = String(body.name || '').trim();
+  const phone = String(body.phone || '').trim();
+  if (!name) return res.status(400).json({ error: 'Name is required' });
+  if (cc.phoneKey(phone).length < 10) return res.status(400).json({ error: 'Enter a 10 digit phone number' });
+
+  // The phone number is the tenant's login. Two active tenants must never share it (this also stops a double tap)
+  const { data: active } = await supabase.from('customers').select('id, name, phone').eq('status', 'Active');
+  const clash = cc.findPhoneConflict(active || [], phone);
+  if (clash) return res.status(409).json({ error: `This phone number is already used by ${clash.name}.` });
+
+  if (bed_id) {
+    const { data: bed } = await supabase.from('beds').select('id, status').eq('id', bed_id).maybeSingle();
+    if (!bed || bed.status !== 'Vacant') return res.status(409).json({ error: 'This bed is already taken. Refresh the page and choose another bed.' });
+  }
+
   const password_hash = await auth.hashPassword(auth.defaultTenantPassword(phone));
   const { data: customer, error } = await supabase
     .from('customers')
@@ -440,8 +456,10 @@ app.post('/api/customers', asyncHandler(async (req, res) => {
     })
     .select()
     .single();
-  
-  if (error) throw error;
+  if (error) {
+    if (error.code === '23505') return res.status(409).json({ error: 'This phone number is already used by another active tenant.' });
+    throw error;
+  }
 
   // Update bed status
   if (bed_id) {
@@ -452,53 +470,55 @@ app.post('/api/customers', asyncHandler(async (req, res) => {
   res.json({ id: customer.id, message: 'Customer added successfully' });
 }));
 
+const TENANT_EDITABLE = ['name', 'phone', 'email', 'emergency_contact', 'emergency_name', 'address'];
+const ADMIN_EDITABLE = [...TENANT_EDITABLE, 'aadhaar_number', 'room_id', 'bed_id', 'monthly_rent', 'security_deposit', 'notes', 'status'];
+
 app.put('/api/customers/:id', asyncHandler(async (req, res) => {
   auth.assertSelfOrAdmin(req, req.params.id);
-  const { name, phone, email, emergency_contact, emergency_name, aadhaar_number, address, room_id, bed_id, monthly_rent, security_deposit, notes, status } = req.body;
+  const { data: before } = await supabase.from('customers').select('*').eq('id', req.params.id).maybeSingle();
+  if (!before) return res.status(404).json({ error: 'Tenant not found' });
+
+  const body = req.body || {};
+  const isTenant = req.user.role === 'tenant';
+
+  // Admin quick check-out (the Check Out screen uses /checkout for the full settlement)
+  if (!isTenant && body.status === 'Vacated') {
+    await freeBedAndVacate(before, rem.istToday().iso);
+    return res.json({ message: 'Customer updated successfully' });
+  }
 
   // Tenants may only edit their own contact details
-  if (req.user.role === 'tenant') {
-    const updateData = {};
-    if (name !== undefined) updateData.name = name;
-    if (phone !== undefined) updateData.phone = phone;
-    if (email !== undefined) updateData.email = email;
-    if (emergency_contact !== undefined) updateData.emergency_contact = emergency_contact;
-    if (emergency_name !== undefined) updateData.emergency_name = emergency_name;
-    if (address !== undefined) updateData.address = address;
-    if (Object.keys(updateData).length > 0) {
-      const { error } = await supabase.from('customers').update(updateData).eq('id', req.params.id);
-      if (error) throw error;
-    }
-    return res.json({ message: 'Profile updated successfully' });
+  const wanted = {};
+  for (const k of (isTenant ? TENANT_EDITABLE : ADMIN_EDITABLE)) {
+    if (body[k] !== undefined) wanted[k] = typeof body[k] === 'string' ? body[k].trim() : body[k];
+  }
+  if ('name' in wanted && !wanted.name) return res.status(400).json({ error: 'Name cannot be empty' });
+  if ('phone' in wanted && cc.phoneKey(wanted.phone).length < 10) return res.status(400).json({ error: 'Enter a 10 digit phone number' });
+
+  // Only what really changed is written. Fields the form sent with the same value are left alone.
+  const changes = cc.diffCustomer(before, wanted);
+  const toWrite = Object.fromEntries(changes.map(c => [c.field, wanted[c.field]]));
+
+  // Phone is the login: never let two active tenants share it
+  const staysActive = (toWrite.status ?? before.status) === 'Active';
+  if (staysActive && ('phone' in toWrite || toWrite.status === 'Active')) {
+    const { data: active } = await supabase.from('customers').select('id, name, phone').eq('status', 'Active');
+    const clash = cc.findPhoneConflict(active || [], toWrite.phone ?? before.phone, before.id);
+    if (clash) return res.status(409).json({ error: `This phone number is already used by ${clash.name}.` });
   }
 
-  // If checking out (quick checkout without settlement; the Check Out screen uses /checkout instead)
-  if (status === 'Vacated') {
-    const { data: customer } = await supabase.from('customers').select('*').eq('id', req.params.id).single();
-    await freeBedAndVacate(customer, rem.istToday().iso);
-  } else {
-    // Build update object - only include fields that are provided
-    const updateData = {};
-    if (name !== undefined) updateData.name = name;
-    if (phone !== undefined) updateData.phone = phone;
-    if (email !== undefined) updateData.email = email;
-    if (emergency_contact !== undefined) updateData.emergency_contact = emergency_contact;
-    if (emergency_name !== undefined) updateData.emergency_name = emergency_name;
-    if (aadhaar_number !== undefined) updateData.aadhaar_number = aadhaar_number;
-    if (address !== undefined) updateData.address = address;
-    if (room_id !== undefined) updateData.room_id = room_id;
-    if (bed_id !== undefined) updateData.bed_id = bed_id;
-    if (monthly_rent !== undefined) updateData.monthly_rent = monthly_rent;
-    if (security_deposit !== undefined) updateData.security_deposit = security_deposit;
-    if (notes !== undefined) updateData.notes = notes;
-    if (status !== undefined) updateData.status = status;
-    
-    if (Object.keys(updateData).length > 0) {
-      await supabase.from('customers').update(updateData).eq('id', req.params.id);
+  if (Object.keys(toWrite).length > 0) {
+    const { error } = await supabase.from('customers').update(toWrite).eq('id', before.id);
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ error: 'This phone number is already used by another active tenant.' });
+      throw error;
     }
   }
-  
-  res.json({ message: 'Customer updated successfully' });
+
+  // Recorded in the Activity Log and the tenant's "Recent changes"
+  req.auditAction = cc.describeChanges(req.user.role, before.id, changes);
+  req.auditDetails = cc.changeDetails(changes);
+  res.json({ message: isTenant ? 'Profile updated successfully' : 'Customer updated successfully', changed: changes.map(c => c.field) });
 }));
 
 app.delete('/api/customers/:id', asyncHandler(async (req, res) => {
@@ -1299,10 +1319,15 @@ app.post('/api/tenant/login', asyncHandler(async (req, res) => {
   if (error) throw error;
 
   const matches = (candidates || []).filter(c => auth.digitsOnly(c.phone).slice(-10) === phone);
-  let customer = null;
+  const verified = [];
   for (const c of matches) {
-    if (await checkTenantPassword(c, password)) { customer = c; break; }
+    if (await checkTenantPassword(c, password)) verified.push(c);
   }
+  // Two active records on one phone number would mix up whose profile the tenant edits
+  if (verified.length > 1) {
+    return res.status(409).json({ error: 'This phone number is saved twice. Please ask the owner to fix it.' });
+  }
+  const customer = verified[0] || null;
   if (!customer) {
     await auth.recordFail(key);
     await audit.record({ actor: { role: 'unknown' }, method: 'POST', path: '/tenant/login', ip: req.ip, action: `Failed tenant login (phone ending ${phone.slice(-4)})` });
@@ -1350,20 +1375,35 @@ app.post('/api/customers/:id/reset-password', asyncHandler(async (req, res) => {
 app.get('/api/issues', asyncHandler(async (req, res) => {
   const { data, error } = await supabase
     .from('issues')
-    .select('*, customers(name, phone, room_id, rooms(room_number))')
+    .select('*')
     .order('created_at', { ascending: false });
-  
   if (error) throw error;
+  const issues = data || [];
 
-  const issues = (data || []).map(i => ({
-    ...i,
-    customer_name: i.customers?.name || null,
-    customer_phone: i.customers?.phone || null,
-    room_number: i.customers?.rooms?.room_number || null,
-    customers: undefined
+  // Who raised it: name, phone, photo, room and bed (looked up separately; customers and beds reference each other)
+  const ids = [...new Set(issues.map(i => i.customer_id))];
+  const { data: tenants } = ids.length
+    ? await supabase.from('customers').select('id, name, phone, photo, status, room_id, bed_id').in('id', ids)
+    : { data: [] };
+  await attachRoomBed(tenants || []);
+  await signFields(tenants || [], ['photo']);
+  const byId = Object.fromEntries((tenants || []).map(t => [t.id, t]));
+
+  res.json(issues.map(i => {
+    const t = byId[i.customer_id] || {};
+    return {
+      ...i,
+      customer_name: t.name || null, customer_phone: t.phone || null, customer_photo: t.photo || null,
+      customer_status: t.status || null, room_number: t.room_number || null, bed_number: t.bed_number || null
+    };
   }));
+}));
 
-  res.json(issues);
+// Open issues for the badge in the menu
+app.get('/api/issues/count', asyncHandler(async (req, res) => {
+  const { data, error } = await supabase.from('issues').select('id, status').in('status', ['Open', 'In Progress']);
+  if (error) throw error;
+  res.json({ open: (data || []).filter(i => i.status === 'Open').length, in_progress: (data || []).filter(i => i.status === 'In Progress').length });
 }));
 
 app.get('/api/issues/tenant/:customerId', asyncHandler(async (req, res) => {
@@ -1744,6 +1784,8 @@ app.get('/api/audit', asyncHandler(async (req, res) => {
   let query = supabase.from('audit_log').select('id, created_at, actor_role, actor_name, action, entity, entity_id, details, ip')
     .order('id', { ascending: false }).limit(limit);
   if (req.query.role) query = query.eq('actor_role', String(req.query.role));
+  if (req.query.entity) query = query.eq('entity', String(req.query.entity));
+  if (req.query.entity_id) query = query.eq('entity_id', Number(req.query.entity_id));
   if (req.query.before) query = query.lt('id', Number(req.query.before));
   const { data, error } = await query;
   if (error) throw error;

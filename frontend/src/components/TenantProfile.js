@@ -65,12 +65,19 @@ function TenantProfile({ apiUrl, tenantId, onBack }) {
         <img src="/logo.png" alt="Bismi Logo" className="profile-logo" />
         <h2 className="profile-hostel-name">{data.hostel.name}</h2>
         <div className="profile-card">
-          <div className="profile-avatar">👤</div>
+          {data.tenant.photo
+            ? <img src={data.tenant.photo} alt="" style={{width: '84px', height: '84px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #1a6b3c', margin: '0 auto 8px', display: 'block'}} />
+            : <div className="profile-avatar">👤</div>}
           <h3>{data.tenant.name}</h3>
           <p className="profile-phone">📞 {data.tenant.phone}</p>
           <div className="profile-details">
             <span>🛏️ {data.tenant.room_number} - {data.tenant.bed_number}</span>
             <span>📅 Since {data.tenant.check_in_date || 'N/A'}</span>
+          </div>
+          <div style={{textAlign: 'left', fontSize: '13px', margin: '10px 0', lineHeight: 1.7}}>
+            <div>✉️ {data.tenant.email || '-'}</div>
+            <div>🏠 {data.tenant.address || '-'}</div>
+            <div>🚨 Emergency: {data.tenant.emergency_name || '-'}{data.tenant.emergency_contact ? <> | <a href={`tel:${data.tenant.emergency_contact}`}>📞 {data.tenant.emergency_contact}</a></> : ''}</div>
           </div>
           <div className="profile-rent">
             <span>Monthly Rent</span>

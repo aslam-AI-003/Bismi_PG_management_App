@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import axios from 'axios';
 import './styles.css';
 import Login from './components/Login';
 import TenantDashboard from './components/TenantDashboard';
@@ -26,7 +27,17 @@ function App() {
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [viewProfileId, setViewProfileId] = useState(null);
+  const [openIssues, setOpenIssues] = useState(0);
   const [mustChange, setMustChange] = useState(false);
+
+  // Admin: number of open issues for the badge, refreshed every minute and when the page changes
+  useEffect(() => {
+    if (role !== 'admin' || mustChange) return undefined;
+    const load = () => axios.get(`${API_URL}/api/issues/count`).then(r => setOpenIssues(r.data.open || 0)).catch(() => {});
+    load();
+    const timer = setInterval(load, 60000);
+    return () => clearInterval(timer);
+  }, [role, mustChange, currentPage]);
 
   useEffect(() => {
     const savedRole = localStorage.getItem('bismi_role');
@@ -110,7 +121,7 @@ function App() {
     <div className="app">
       {/* Header */}
       <div className="header">
-        <button className="menu-btn" onClick={() => setSidebarOpen(true)}>☰</button>
+        <button className="menu-btn" onClick={() => setSidebarOpen(true)}>☰{openIssues > 0 && <span style={{color: '#ff5252', fontSize: '12px', verticalAlign: 'super'}}> ●</span>}</button>
         <img src="/logo.png" alt="Logo" className="header-logo" />
         <h1>BISMI MEN'S PLAZA</h1>
         <span className="header-badge">Admin</span>
@@ -140,6 +151,7 @@ function App() {
           <button key={item.id} className={`nav-item ${currentPage === item.id ? 'active' : ''}`}
             onClick={() => { setCurrentPage(item.id); setSidebarOpen(false); }}>
             <span className="nav-icon">{item.icon}</span> {item.label}
+            {item.id === 'issues' && openIssues > 0 && <span style={{marginLeft: 'auto', background: '#d32f2f', color: '#fff', borderRadius: '10px', padding: '1px 8px', fontSize: '12px'}}>{openIssues}</span>}
           </button>
         ))}
         <button className="nav-item" onClick={handleLogout}>

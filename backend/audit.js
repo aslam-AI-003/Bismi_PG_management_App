@@ -81,13 +81,13 @@ function shouldLog(method, path) {
   return method === 'GET' && /^\/cron\//.test(path);
 }
 
-async function record({ actor, method, path, body, ip, action, entityId }) {
+async function record({ actor, method, path, body, ip, action, entityId, details }) {
   try {
-    const d = action ? { action, entityId: entityId ?? null } : describe(method, path, body);
+    const base = describe(method, path, body);
     await supabase.from('audit_log').insert({
       actor_role: actor?.role || 'unknown', actor_id: actor?.id ?? null, actor_name: actor?.name || null,
-      action: d.action, method, path, entity: entityOf(path), entity_id: d.entityId,
-      details: sanitizeBody(body), ip: ip || null
+      action: action || base.action, method, path, entity: entityOf(path), entity_id: entityId ?? base.entityId,
+      details: details !== undefined ? details : sanitizeBody(body), ip: ip || null
     });
   } catch (e) {
     console.error('audit log failed:', e.message);
@@ -103,8 +103,10 @@ function auditMiddleware(req, res, next) {
   const original = res.json.bind(res);
   res.json = (payload) => {
     if (res.statusCode >= 400 || !req.user) return original(payload);
+    // Handlers can set req.auditAction / req.auditDetails to record exactly what changed
     record({
-      actor: req.user, method: req.method, path, body: req.body, ip: req.ip
+      actor: req.user, method: req.method, path, body: req.body, ip: req.ip,
+      action: req.auditAction, details: req.auditDetails
     }).finally(() => original(payload));
     return res;
   };

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import PasswordInput from './PasswordInput';
 import { setAuthToken } from '../auth';
 
 // role: 'admin' (forced on first login, min 8 chars) or 'tenant' (optional, min 4 chars)
@@ -32,15 +33,15 @@ function ChangePassword({ apiUrl, role, forced, onDone, onCancel }) {
     <form className="login-form" onSubmit={submit}>
       <div className="login-field">
         <label>Current Password</label>
-        <input type="password" value={current} onChange={e => setCurrent(e.target.value)} required />
+        <PasswordInput value={current} onChange={e => setCurrent(e.target.value)} required autoComplete="current-password" />
       </div>
       <div className="login-field">
         <label>New Password (min {minLen} characters)</label>
-        <input type="password" value={next} onChange={e => setNext(e.target.value)} required />
+        <PasswordInput value={next} onChange={e => setNext(e.target.value)} required autoComplete="new-password" />
       </div>
       <div className="login-field">
         <label>Confirm New Password</label>
-        <input type="password" value={confirm} onChange={e => setConfirm(e.target.value)} required />
+        <PasswordInput value={confirm} onChange={e => setConfirm(e.target.value)} required autoComplete="new-password" />
       </div>
       {error && <div className="login-error">{error}</div>}
       <button type="submit" className="login-btn" disabled={loading}>{loading ? 'Saving...' : 'Change Password'}</button>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import axios from 'axios';
+import PasswordInput from './PasswordInput';
 import { setAuthToken } from '../auth';
 
 function Login({ apiUrl, onLogin }) {
@@ -76,7 +77,7 @@ function Login({ apiUrl, onLogin }) {
           </div>
           <div className="login-field">
             <label>Password</label>
-            <input type="password" placeholder="Enter password" value={password} onChange={e => setPassword(e.target.value)} required />
+            <PasswordInput placeholder="Enter password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" />
           </div>
           {error && <div className="login-error">{error}</div>}
           <button type="submit" className="login-btn" disabled={loading}>{loading ? 'Logging in...' : 'Login'}</button>

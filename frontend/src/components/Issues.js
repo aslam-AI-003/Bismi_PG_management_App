@@ -63,11 +63,25 @@ function Issues({ apiUrl }) {
               </span>
               <div>
                 <strong>{issue.title}</strong>
-                <span className="list-subtitle">{issue.customer_name} | {issue.room_number} | {issue.category}</span>
+                <span className="list-subtitle" style={{display: 'flex', alignItems: 'center', gap: '6px'}}>
+                  {issue.customer_photo
+                    ? <img src={issue.customer_photo} alt="" style={{width: '22px', height: '22px', borderRadius: '50%', objectFit: 'cover'}} />
+                    : <span>👤</span>}
+                  <strong>{issue.customer_name || 'Unknown tenant'}</strong>
+                  {issue.customer_status === 'Vacated' && <span className="badge badge-red">Vacated</span>}
+                </span>
+                <span className="list-subtitle">🛏 {issue.room_number || '-'}{issue.bed_number ? ` | ${issue.bed_number}` : ''} | {issue.category}</span>
                 <span className="list-subtitle">Priority: {issue.priority} | {new Date(issue.created_at).toLocaleDateString()}</span>
               </div>
             </div>
             {issue.description && <p className="issue-desc">{issue.description}</p>}
+            {issue.customer_phone && (
+              <div className="action-buttons" style={{margin: '6px 0'}}>
+                <a className="btn-sm btn-primary" href={`tel:${issue.customer_phone}`}>📞 {issue.customer_phone}</a>
+                <a className="btn-sm btn-whatsapp" target="_blank" rel="noreferrer"
+                   href={`https://wa.me/91${String(issue.customer_phone).replace(/\D/g, '').slice(-10)}?text=${encodeURIComponent(`Hi ${issue.customer_name}, unga issue "${issue.title}" pathi pesalaam.`)}`}>📱 WhatsApp</a>
+              </div>
+            )}
             {issue.admin_response && <p className="issue-response">💬 Response: {issue.admin_response}</p>}
             
             {respondingTo === issue.id ? (

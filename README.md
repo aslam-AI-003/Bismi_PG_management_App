@@ -251,3 +251,13 @@ No migration needed (uses the public `room-photos` bucket from migration 007).
 - **Payment Details → QR code tenants see**: **Auto QR** (made from the UPI ID, with the bill amount) or **my uploaded QR image** (the owner's GPay / PhonePe QR).
 - When a QR image is uploaded the browser reads the UPI ID inside it and **blocks the upload if it differs** from the saved UPI ID. Changing the UPI ID removes an uploaded QR, so tenants never see a QR for the wrong account.
 - With an uploaded QR the tenant sees "Pay exactly ₹X" (a static QR cannot hold the amount); the Pay button on phones still fills the amount.
+
+### Tenant data fixes (v4.2)
+- Run `backend/migrations/011_unique_active_phone.sql` (read the check query at the top first). It allows only one Active tenant per phone number, because the phone number is the login. Nothing is changed or deleted; if duplicates exist the index is refused.
+- **Adding a tenant**: the button locks while saving (no double tap). The server refuses a phone number already used by an Active tenant, and a bed that is not Vacant.
+- **Editing a tenant**: the form loads the latest saved data, and only the fields you changed are saved, so nothing the tenant saved meanwhile is overwritten. Two Active tenants cannot end up on the same phone number; tenant login stops with a clear message if it ever happens.
+- **Recent changes** on each tenant page: who changed what, from → to, and when (works for tenant self-edits too). Changes made by the tenant are listed as "Tenant updated own profile: emergency name (empty) → ...".
+- Admin tenant page shows the photo (admin can change it), Emergency Name and Phone separately with a call link. **View Profile** now shows photo, email, address and emergency contact.
+- Tenant photo / ID proof upload: the phone offers Camera, Gallery and Files (it was forced to the camera).
+- **Issues**: shows who raised it with photo, phone, call and WhatsApp buttons, room and bed. The menu shows a red count of open issues.
+- **Password show / hide** (👁) on admin login, tenant login and change-password.

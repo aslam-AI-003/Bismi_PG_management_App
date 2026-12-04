@@ -15,6 +15,9 @@ function Customers({ apiUrl, onViewProfile }) {
   const [showCheckout, setShowCheckout] = useState(false);
   const [settings, setSettings] = useState({});
   const [settlement, setSettlement] = useState(null);
+  const [saving, setSaving] = useState(false);       // blocks a second tap while a tenant is being added
+  const [history, setHistory] = useState([]);         // recent changes of the open tenant
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [form, setForm] = useState({
     name: '', phone: '', email: '', emergency_contact: '', emergency_name: '',
     aadhaar_number: '', address: '', room_id: '', bed_id: '',
@@ -52,11 +55,15 @@ function Customers({ apiUrl, onViewProfile }) {
     try {
       const res = await axios.get(`${apiUrl}/api/customers/${id}`);
       setSelectedCustomer(res.data);
+      axios.get(`${apiUrl}/api/audit`, { params: { entity: 'customer', entity_id: id, limit: 8 } })
+        .then(r => setHistory(r.data.rows || [])).catch(() => setHistory([]));
     } catch (err) { console.error(err); }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       const res = await axios.post(`${apiUrl}/api/customers`, form);
       
@@ -81,8 +88,8 @@ function Customers({ apiUrl, onViewProfile }) {
       fetchCustomers();
       fetchVacantBeds();
     } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
+    setSaving(false);
   };
-
   const uploadIdProof = async (customerId) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -146,32 +153,64 @@ function Customers({ apiUrl, onViewProfile }) {
   const [editingCustomer, setEditingCustomer] = useState(false);
   const [editData, setEditData] = useState({});
 
-  const startEditCustomer = () => {
-    setEditData({
-      name: selectedCustomer.name || '',
-      phone: selectedCustomer.phone || '',
-      email: selectedCustomer.email || '',
-      emergency_contact: selectedCustomer.emergency_contact || '',
-      emergency_name: selectedCustomer.emergency_name || '',
-      aadhaar_number: selectedCustomer.aadhaar_number || '',
-      address: selectedCustomer.address || '',
-      monthly_rent: selectedCustomer.monthly_rent || 0,
-      security_deposit: selectedCustomer.security_deposit || 0,
-      notes: selectedCustomer.notes || ''
-    });
-    setEditingCustomer(true);
-  };
-
-  const saveEditCustomer = async () => {
+  const [editOriginal, setEditOriginal] = useState({});
+  const fieldsOf = (c) => ({
+    name: c.name || '',
+    phone: c.phone || '',
+    email: c.email || '',
+    emergency_contact: c.emergency_contact || '',
+    emergency_name: c.emergency_name || '',
+    aadhaar_number: c.aadhaar_number || '',
+    address: c.address || '',
+    monthly_rent: c.monthly_rent || 0,
+    security_deposit: c.security_deposit || 0,
+    notes: c.notes || ''
+  });
+  // Always edit the latest saved data. The tenant may have updated their profile since this page opened.
+  const startEditCustomer = async () => {
     try {
-      await axios.put(`${apiUrl}/api/customers/${selectedCustomer.id}`, editData);
+      const res = await axios.get(`${apiUrl}/api/customers/${selectedCustomer.id}`);
+      setSelectedCustomer(res.data);
+      setEditOriginal(fieldsOf(res.data));
+      setEditData(fieldsOf(res.data));
+      setEditingCustomer(true);
+    } catch (err) { alert('Could not load the latest details: ' + (err.response?.data?.error || err.message)); }
+  };
+  // Send only the fields the admin really changed, so nothing the tenant saved meanwhile is overwritten
+  const saveEditCustomer = async () => {
+    const changed = {};
+    Object.keys(editData).forEach(k => {
+      if (String(editData[k] ?? '') !== String(editOriginal[k] ?? '')) changed[k] = editData[k];
+    });
+    if (Object.keys(changed).length === 0) { alert('Nothing changed.'); setEditingCustomer(false); return; }
+    try {
+      await axios.put(`${apiUrl}/api/customers/${selectedCustomer.id}`, changed);
       alert('Tenant updated successfully!');
       setEditingCustomer(false);
       viewCustomer(selectedCustomer.id);
       fetchCustomers();
     } catch (err) { alert('Error: ' + (err.response?.data?.error || err.message)); }
   };
-
+  // Admin can set the tenant's profile photo too
+  const changePhoto = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = async (e) => {
+      const picked = e.target.files[0];
+      if (!picked) return;
+      setPhotoBusy(true);
+      try {
+        const formData = new FormData();
+        formData.append('id_proof', await compressImage(picked));
+        await axios.post(`${apiUrl}/api/customers/${selectedCustomer.id}/upload-photo`, formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        await viewCustomer(selectedCustomer.id);
+      } catch (err) { alert('Upload failed: ' + (err.response?.data?.error || err.message)); }
+      setPhotoBusy(false);
+    };
+    input.click();
+  };
+  const when = (ts) => new Date(ts).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true });
   if (selectedCustomer && showCheckout) {
     return (
       <div className="page">
@@ -194,7 +233,12 @@ function Customers({ apiUrl, onViewProfile }) {
 
         {!editingCustomer ? (
         <div className="detail-card">
-          <div className="customer-avatar">👤</div>
+          <div style={{textAlign: 'center', marginBottom: '8px'}}>
+            {selectedCustomer.photo
+              ? <img src={selectedCustomer.photo} alt="Tenant" style={{width: '84px', height: '84px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #1a6b3c'}} />
+              : <div className="customer-avatar" style={{margin: '0 auto'}}>👤</div>}
+            <div><button className="btn-sm btn-secondary" onClick={changePhoto} disabled={photoBusy} style={{marginTop: '6px'}}>{photoBusy ? 'Uploading...' : '📷 Change photo'}</button></div>
+          </div>
           <p><strong>Phone:</strong> {selectedCustomer.phone}</p>
           <p><strong>Email:</strong> {selectedCustomer.email || '-'}</p>
           <p><strong>Room:</strong> {selectedCustomer.room_number || 'Not assigned'}</p>
@@ -203,7 +247,10 @@ function Customers({ apiUrl, onViewProfile }) {
           <p><strong>Monthly Rent:</strong> ₹{selectedCustomer.monthly_rent}</p>
           <p><strong>Security Deposit:</strong> ₹{selectedCustomer.security_deposit}</p>
           <p><strong>Aadhaar:</strong> {selectedCustomer.aadhaar_number || '-'}</p>
-          <p><strong>Emergency:</strong> {selectedCustomer.emergency_name || '-'} - {selectedCustomer.emergency_contact || '-'}</p>
+          <p><strong>Emergency Name:</strong> {selectedCustomer.emergency_name || '-'}</p>
+          <p><strong>Emergency Phone:</strong> {selectedCustomer.emergency_contact
+            ? <a href={`tel:${selectedCustomer.emergency_contact}`} style={{color: '#1a6b3c', fontWeight: 'bold'}}>📞 {selectedCustomer.emergency_contact}</a>
+            : '-'}</p>
           <p><strong>Address:</strong> {selectedCustomer.address || '-'}</p>
           <p><strong>Status:</strong> <span className={`badge ${selectedCustomer.status === 'Active' ? 'badge-green' : 'badge-red'}`}>{selectedCustomer.status}</span></p>
           {selectedCustomer.notes && <p><strong>Notes:</strong> {selectedCustomer.notes}</p>}
@@ -263,6 +310,18 @@ function Customers({ apiUrl, onViewProfile }) {
           </div>
         </div>
         )}
+
+        {/* Recent changes: who changed what, and when */}
+        <div className="detail-card">
+          <h3 className="section-title">🕘 Recent changes</h3>
+          {history.length === 0 && <p className="empty-text">No changes recorded yet</p>}
+          {history.map(h => (
+            <p key={h.id} style={{fontSize: '13px', margin: '6px 0', borderTop: '1px solid #eee', paddingTop: '6px'}}>
+              {h.action}
+              <span style={{display: 'block', color: '#888', fontSize: '11px'}}>{h.actor_name || h.actor_role} | {when(h.created_at)}</span>
+            </p>
+          ))}
+        </div>
 
         {/* ID Proof Section */}
         <div className="detail-card">
@@ -427,7 +486,7 @@ function Customers({ apiUrl, onViewProfile }) {
             <label>Notes</label>
             <textarea value={form.notes} onChange={e => setForm({...form, notes: e.target.value})} />
           </div>
-          <button type="submit" className="btn btn-primary btn-full">Add Tenant</button>
+          <button type="submit" className="btn btn-primary btn-full" disabled={saving}>{saving ? 'Saving...' : 'Add Tenant'}</button>
         </form>
       )}
 

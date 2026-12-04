@@ -74,7 +74,7 @@ function TenantDashboard({ apiUrl, tenant, onLogout }) {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
-    input.capture = type === 'photo' ? 'user' : 'environment';
+    // No "capture" here: the phone then offers Camera, Gallery and Files
     input.onchange = async (e) => {
       const picked = e.target.files[0];
       if (!picked) return;
