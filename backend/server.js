@@ -15,6 +15,7 @@ const audit = require('./audit');
 const exporter = require('./exporter');
 const billing = require('./billing');
 const cc = require('./customerChanges');
+const roomPlan = require('./roomPlan');
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind a proxy; needed for correct per-IP rate limiting
@@ -286,39 +287,232 @@ app.post('/api/rooms', asyncHandler(async (req, res) => {
   res.json({ id: room.id, message: 'Room added successfully' });
 }));
 
-app.put('/api/rooms/:id', asyncHandler(async (req, res) => {
-  const { room_number, floor, room_type, sharing_type, rent_per_bed, status, maintenance_note } = req.body;
-  
-  // Build update object with only provided fields
-  const updateData = {};
-  if (room_number !== undefined) updateData.room_number = room_number;
-  if (floor !== undefined) updateData.floor = floor;
-  if (room_type !== undefined) updateData.room_type = room_type;
-  if (sharing_type !== undefined) updateData.sharing_type = sharing_type;
-  if (rent_per_bed !== undefined) updateData.rent_per_bed = rent_per_bed;
-  if (status !== undefined) updateData.status = status;
-  if (maintenance_note !== undefined) updateData.maintenance_note = maintenance_note;
+// ==================== ROOM EDIT, BEDS, MOVE TENANT ====================
+const ROOM_TYPES = ['AC', 'Non-AC', 'Semi-AC'];
+const ROOM_STATUSES = ['Available', 'Under Maintenance'];
 
-  const { error } = await supabase
-    .from('rooms')
-    .update(updateData)
-    .eq('id', req.params.id);
-  
-  if (error) {
-    if (error.code === '23505') {
-      return res.status(400).json({ error: 'Room number already exists' });
-    }
-    throw error;
-  }
-  res.json({ message: 'Room updated successfully' });
+async function loadRoomContext(roomId) {
+  const { data: room } = await supabase.from('rooms').select('*').eq('id', roomId).maybeSingle();
+  if (!room) return {};
+  const { data: beds } = await supabase.from('beds').select('*').eq('room_id', roomId).order('id');
+  const { data: tenants } = await supabase.from('customers').select('id, name, phone, monthly_rent, bed_id').eq('room_id', roomId).eq('status', 'Active').order('name');
+  return { room, beds: beds || [], tenants: tenants || [] };
+}
+
+// Works out everything an edit would do, without writing anything. Used for the preview and again when saving.
+function buildRoomPlan({ room, beds, tenants }, input) {
+  const errors = [];
+  const roomNumber = input.room_number !== undefined ? String(input.room_number).trim() : room.room_number;
+  if (!roomNumber || roomNumber.length > 40) errors.push('Room name is required (up to 40 characters)');
+
+  const next = {
+    room_number: roomNumber,
+    floor: input.floor !== undefined ? Number(input.floor) : room.floor,
+    room_type: input.room_type !== undefined ? input.room_type : room.room_type,
+    rent_per_bed: input.rent_per_bed !== undefined ? Number(input.rent_per_bed) : Number(room.rent_per_bed) || 0,
+    status: input.status !== undefined ? input.status : room.status,
+    maintenance_note: input.maintenance_note !== undefined ? String(input.maintenance_note).slice(0, 300) : room.maintenance_note
+  };
+  if (!Number.isInteger(next.floor) || next.floor < 0 || next.floor > 50) errors.push('Floor must be a whole number');
+  if (!ROOM_TYPES.includes(next.room_type)) errors.push('Room type must be AC, Non-AC or Semi-AC');
+  if (!Number.isFinite(next.rent_per_bed) || next.rent_per_bed < 0 || next.rent_per_bed > 1000000) errors.push('Rent must be a valid amount');
+  if (!ROOM_STATUSES.includes(next.status)) errors.push('Status must be Available or Under Maintenance');
+
+  const renames = roomPlan.planRenames({ oldRoom: room.room_number, newRoom: next.room_number, beds });
+  const renamed = new Map(renames.map(r => [r.id, r.to]));
+  const afterRename = beds.map(b => ({ ...b, bed_number: renamed.get(b.id) || b.bed_number }));
+  const target = input.beds !== undefined ? Number(input.beds) : beds.length;
+  const bedsPlan = roomPlan.planBeds({ roomNumber: next.room_number, beds: afterRename, target });
+  if (!bedsPlan.ok && bedsPlan.error && !bedsPlan.blockers.length) errors.push(bedsPlan.error);
+
+  const tenantByBed = Object.fromEntries(tenants.filter(t => t.bed_id).map(t => [t.bed_id, t]));
+  const blockers = (bedsPlan.blockers || []).map(b => ({
+    bed_id: b.id, bed_number: b.bed_number, tenant: tenantByBed[b.id] ? { id: tenantByBed[b.id].id, name: tenantByBed[b.id].name, phone: tenantByBed[b.id].phone } : null
+  }));
+
+  const rentChanged = Number(room.rent_per_bed || 0) !== next.rent_per_bed;
+  const rent = rentChanged
+    ? { from: Number(room.rent_per_bed || 0), to: next.rent_per_bed, tenants: roomPlan.rentCandidates({ tenants, oldRent: room.rent_per_bed || 0, newRent: next.rent_per_bed }) }
+    : null;
+
+  const changes = [];
+  if (next.room_number !== room.room_number) changes.push(`name ${room.room_number} → ${next.room_number}`);
+  if (next.floor !== room.floor) changes.push(`floor ${room.floor} → ${next.floor}`);
+  if (next.room_type !== room.room_type) changes.push(`type ${room.room_type} → ${next.room_type}`);
+  if (next.status !== room.status) changes.push(`status ${room.status} → ${next.status}`);
+  if ((next.maintenance_note || '') !== (room.maintenance_note || '')) changes.push('note changed');
+  if (target !== beds.length && bedsPlan.ok) changes.push(`beds ${beds.length} → ${target}`);
+
+  return { next, target, errors, renames, bedsPlan, blockers, rent, changes };
+}
+
+// Preview only: nothing is written
+app.post('/api/rooms/:id/plan', asyncHandler(async (req, res) => {
+  const ctx = await loadRoomContext(req.params.id);
+  if (!ctx.room) return res.status(404).json({ error: 'Room not found' });
+  const plan = buildRoomPlan(ctx, req.body || {});
+  const { data: dup } = await supabase.from('rooms').select('id').eq('room_number', plan.next.room_number).neq('id', ctx.room.id).limit(1);
+  if (dup && dup.length) plan.errors.push(`Another room is already named "${plan.next.room_number}"`);
+  res.json({
+    ok: plan.errors.length === 0 && plan.blockers.length === 0,
+    errors: plan.errors, changes: plan.changes,
+    beds: { from: ctx.beds.length, to: plan.target, add: plan.bedsPlan.add, remove: plan.bedsPlan.remove.map(id => ctx.beds.find(b => b.id === id)?.bed_number) },
+    renames: plan.renames, blockers: plan.blockers, rent: plan.rent
+  });
 }));
 
+app.put('/api/rooms/:id', asyncHandler(async (req, res) => {
+  const ctx = await loadRoomContext(req.params.id);
+  if (!ctx.room) return res.status(404).json({ error: 'Room not found' });
+  const { room, beds } = ctx;
+  const plan = buildRoomPlan(ctx, req.body || {});
+  if (plan.errors.length) return res.status(400).json({ error: plan.errors[0], errors: plan.errors });
+  if (plan.blockers.length) {
+    return res.status(409).json({ error: plan.bedsPlan.error, blockers: plan.blockers });
+  }
+  const { data: dup } = await supabase.from('rooms').select('id').eq('room_number', plan.next.room_number).neq('id', room.id).limit(1);
+  if (dup && dup.length) return res.status(400).json({ error: 'Room number already exists' });
+
+  // 1. remove vacant beds (the guard means a bed that got occupied meanwhile is never deleted)
+  if (plan.bedsPlan.remove.length) {
+    const { data: gone, error } = await supabase.from('beds').delete().in('id', plan.bedsPlan.remove).eq('status', 'Vacant').select('id');
+    if (error) throw error;
+    if ((gone || []).length !== plan.bedsPlan.remove.length) {
+      return res.status(409).json({ error: 'A bed was taken while you were editing. Refresh and try again.' });
+    }
+  }
+  // 2. add beds
+  if (plan.bedsPlan.add.length) {
+    const { error } = await supabase.from('beds').insert(plan.bedsPlan.add.map(name => ({ room_id: room.id, bed_number: name, status: 'Vacant' })));
+    if (error) throw error;
+  }
+  // 3. rename beds that follow the room name
+  for (const r of plan.renames) {
+    const { error } = await supabase.from('beds').update({ bed_number: r.to }).eq('id', r.id);
+    if (error) throw error;
+  }
+  // 4. the room itself (sharing always equals the number of beds)
+  const { error: roomErr } = await supabase.from('rooms').update({
+    ...plan.next, total_beds: plan.target, sharing_type: plan.target
+  }).eq('id', room.id);
+  if (roomErr) {
+    if (roomErr.code === '23505') return res.status(400).json({ error: 'Room number already exists' });
+    throw roomErr;
+  }
+  // 5. rent for the tenants the owner ticked (only tenants of this room)
+  let rentApplied = 0;
+  if (plan.rent && Array.isArray(req.body.apply_rent_to) && req.body.apply_rent_to.length) {
+    const allowed = new Set(ctx.tenants.map(t => t.id));
+    const ids = req.body.apply_rent_to.map(Number).filter(id => allowed.has(id));
+    if (ids.length) {
+      const { error } = await supabase.from('customers').update({ monthly_rent: plan.next.rent_per_bed }).in('id', ids).eq('status', 'Active');
+      if (error) throw error;
+      rentApplied = ids.length;
+    }
+  }
+
+  const parts = [...plan.changes];
+  if (plan.bedsPlan.add.length) parts.push(`added ${plan.bedsPlan.add.join(', ')}`);
+  if (plan.bedsPlan.remove.length) parts.push(`removed ${plan.bedsPlan.remove.length} empty bed(s)`);
+  if (plan.rent) parts.push(`rent ₹${plan.rent.from} → ₹${plan.rent.to}${rentApplied ? `, applied to ${rentApplied} tenant(s)` : ', new tenants only'}`);
+  req.auditAction = `Edited room ${room.room_number}: ${parts.join('; ') || 'no changes'}`;
+  req.auditDetails = { changes: plan.changes, bedsAdded: plan.bedsPlan.add, bedsRemoved: plan.bedsPlan.remove.length, rentTenantsUpdated: rentApplied };
+  res.json({ message: 'Room updated successfully', rent_applied: rentApplied });
+}));
+
+// A room can only be deleted when nobody lives in it
 app.delete('/api/rooms/:id', asyncHandler(async (req, res) => {
-  await supabase.from('beds').delete().eq('room_id', req.params.id);
-  const { error } = await supabase.from('rooms').delete().eq('id', req.params.id);
+  const ctx = await loadRoomContext(req.params.id);
+  if (!ctx.room) return res.status(404).json({ error: 'Room not found' });
+  const bedName = Object.fromEntries(ctx.beds.map(b => [b.id, b.bed_number]));
+  if (ctx.tenants.length > 0) {
+    return res.status(409).json({
+      error: `${ctx.tenants.length} tenant(s) live in this room. Move or check them out first.`,
+      tenants: ctx.tenants.map(t => ({ id: t.id, name: t.name, phone: t.phone, bed_number: bedName[t.bed_id] || null }))
+    });
+  }
+  // Old (checked-out) tenant records must not keep pointing at a deleted room
+  await supabase.from('customers').update({ room_id: null, bed_id: null }).eq('room_id', ctx.room.id).neq('status', 'Active');
+  const { error: bedErr } = await supabase.from('beds').delete().eq('room_id', ctx.room.id);
+  if (bedErr) throw bedErr;
+  const { error } = await supabase.from('rooms').delete().eq('id', ctx.room.id);
   if (error) throw error;
+  req.auditAction = `Deleted room ${ctx.room.room_number} (${ctx.beds.length} empty beds)`;
   res.json({ message: 'Room deleted successfully' });
 }));
+
+// Rename one bed
+app.put('/api/beds/:id', asyncHandler(async (req, res) => {
+  const name = String(req.body?.bed_number || '').trim();
+  if (!name || name.length > 40) return res.status(400).json({ error: 'Bed name is required (up to 40 characters)' });
+  const { data: bed } = await supabase.from('beds').select('*').eq('id', req.params.id).maybeSingle();
+  if (!bed) return res.status(404).json({ error: 'Bed not found' });
+  const { data: dup } = await supabase.from('beds').select('id').eq('room_id', bed.room_id).eq('bed_number', name).neq('id', bed.id).limit(1);
+  if (dup && dup.length) return res.status(400).json({ error: 'Another bed in this room already has that name' });
+  const { error } = await supabase.from('beds').update({ bed_number: name }).eq('id', bed.id);
+  if (error) throw error;
+  req.auditAction = `Renamed bed "${bed.bed_number}" to "${name}"`;
+  res.json({ message: 'Bed renamed' });
+}));
+
+// Remove one empty bed (the room then has one bed less)
+app.delete('/api/beds/:id', asyncHandler(async (req, res) => {
+  const { data: bed } = await supabase.from('beds').select('*').eq('id', req.params.id).maybeSingle();
+  if (!bed) return res.status(404).json({ error: 'Bed not found' });
+  if (bed.status === 'Occupied' || bed.customer_id) return res.status(409).json({ error: 'A tenant is in this bed. Move the tenant first.' });
+  const { data: all } = await supabase.from('beds').select('id').eq('room_id', bed.room_id);
+  if ((all || []).length <= roomPlan.MIN_BEDS) return res.status(400).json({ error: 'A room needs at least 1 bed. Delete the room instead.' });
+  const { data: gone, error } = await supabase.from('beds').delete().eq('id', bed.id).eq('status', 'Vacant').select('id');
+  if (error) throw error;
+  if (!gone || gone.length === 0) return res.status(409).json({ error: 'The bed was taken meanwhile. Refresh and try again.' });
+  const count = (all || []).length - 1;
+  await supabase.from('rooms').update({ total_beds: count, sharing_type: count }).eq('id', bed.room_id);
+  req.auditAction = `Removed empty bed "${bed.bed_number}"`;
+  res.json({ message: 'Bed removed' });
+}));
+
+// Move an active tenant to another empty bed (same room or a different room)
+app.post('/api/customers/:id/move', asyncHandler(async (req, res) => {
+  const { data: customer } = await supabase.from('customers').select('*').eq('id', req.params.id).maybeSingle();
+  if (!customer) return res.status(404).json({ error: 'Tenant not found' });
+  if (customer.status !== 'Active') return res.status(400).json({ error: 'Only active tenants can be moved' });
+
+  const bedId = Number(req.body?.bed_id);
+  if (!Number.isInteger(bedId)) return res.status(400).json({ error: 'Choose the new bed' });
+  if (customer.bed_id === bedId) return res.status(400).json({ error: 'The tenant is already in this bed' });
+
+  const { data: newBed } = await supabase.from('beds').select('*').eq('id', bedId).maybeSingle();
+  if (!newBed) return res.status(404).json({ error: 'Bed not found' });
+  const { data: newRoom } = await supabase.from('rooms').select('*').eq('id', newBed.room_id).maybeSingle();
+  if (!newRoom) return res.status(404).json({ error: 'Room not found' });
+  if (newRoom.status === 'Under Maintenance') return res.status(409).json({ error: `${newRoom.room_number} is under maintenance` });
+
+  const { data: oldBed } = customer.bed_id ? await supabase.from('beds').select('*').eq('id', customer.bed_id).maybeSingle() : { data: null };
+  const { data: oldRoom } = customer.room_id ? await supabase.from('rooms').select('*').eq('id', customer.room_id).maybeSingle() : { data: null };
+
+  // Take the new bed first. If someone else got it meanwhile this changes nothing.
+  const { data: claimed, error: claimErr } = await supabase.from('beds')
+    .update({ status: 'Occupied', customer_id: customer.id }).eq('id', bedId).eq('status', 'Vacant').select('id');
+  if (claimErr) throw claimErr;
+  if (!claimed || claimed.length === 0) return res.status(409).json({ error: 'That bed is not empty any more. Refresh and choose another.' });
+
+  const update = { room_id: newBed.room_id, bed_id: bedId };
+  const useRoomRent = !!req.body?.use_room_rent && Number(newRoom.rent_per_bed) > 0;
+  if (useRoomRent) update.monthly_rent = newRoom.rent_per_bed;
+  const { error: updErr } = await supabase.from('customers').update(update).eq('id', customer.id);
+  if (updErr) {
+    await supabase.from('beds').update({ status: 'Vacant', customer_id: null }).eq('id', bedId);   // undo the claim
+    throw updErr;
+  }
+  if (oldBed) await supabase.from('beds').update({ status: 'Vacant', customer_id: null }).eq('id', oldBed.id).eq('customer_id', customer.id);
+  try { if (oldRoom) await supabase.rpc('decrement_occupied_beds', { room_id_param: oldRoom.id }); await supabase.rpc('increment_occupied_beds', { room_id_param: newRoom.id }); } catch (e) { /* counters are optional */ }
+
+  req.auditAction = `Moved ${customer.name}: ${oldRoom?.room_number || '-'} / ${oldBed?.bed_number || '-'} → ${newRoom.room_number} / ${newBed.bed_number}` +
+    (useRoomRent ? `; rent ₹${customer.monthly_rent || 0} → ₹${newRoom.rent_per_bed}` : '');
+  res.json({ message: 'Tenant moved', room_number: newRoom.room_number, bed_number: newBed.bed_number, rent: update.monthly_rent ?? customer.monthly_rent });
+}));
+
+
 
 // ==================== ROOM PHOTOS + PUBLIC ROOMS PAGE ====================
 const MAX_ROOM_PHOTOS = 6;

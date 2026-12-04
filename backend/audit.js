@@ -77,6 +77,7 @@ const entityOf = (path) => (path.split('/')[1] || '').replace(/s$/, '');
 // Which requests are recorded: every change, plus the daily job and data exports.
 function shouldLog(method, path) {
   if (path === '/tenant/seen') return false; // happens on every dashboard open: not worth logging
+  if (/^\/rooms\/\d+\/plan$/.test(path)) return false; // preview only, nothing changes
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) return true;
   return method === 'GET' && /^\/cron\//.test(path);
 }

@@ -261,3 +261,14 @@ No migration needed (uses the public `room-photos` bucket from migration 007).
 - Tenant photo / ID proof upload: the phone offers Camera, Gallery and Files (it was forced to the camera). The ID proof can also be a PDF (e-Aadhaar); the profile photo must be an image.
 - **Issues**: shows who raised it with photo, phone, call and WhatsApp buttons, room and bed. The menu shows a red count of open issues.
 - **Password show / hide** (👁) on admin login, tenant login and change-password.
+
+### Rooms: full edit, beds, delete, move tenant (v4.3)
+No migration needed.
+- **Edit Room** changes everything: name, floor, type, **number of beds** (sharing always equals the number of beds), rent per bed, status, note. **Save** first shows a summary popup, then **Confirm** writes it.
+  - More beds: new beds are added ("Room 3 - Bed 4"). Fewer beds: only **empty** beds are removed (highest number first). If there are not enough empty beds, a popup lists the tenants with a **Move** button, and nothing is changed.
+  - Renaming the room renames beds that follow the automatic name ("Room 3 - Bed 1"). Beds you named yourself are left alone.
+  - Changing the rent asks which tenants to update. Tenants paying exactly the old room rent are ticked; tenants with a custom rent are not. Existing bills are never changed; the next bill uses the new rent.
+- **Beds**: ✏ rename any bed, 🗑 remove an empty bed, 🔁 move the tenant out of an occupied bed.
+- **Delete room** is refused while tenants live in it; a popup lists them with **Move** buttons. An empty room is deleted with its beds (its old electricity readings go too, they stay in the Full Backup).
+- **Move tenant** (tenant page: 🔁 Move room / bed, or the bed card): pick a room and an empty bed; the rent stays the same unless you choose the new room's rent. The new bed is taken first and the old one freed, so a bed can never end up with two tenants.
+- Every change is written to the Activity Log in plain words.

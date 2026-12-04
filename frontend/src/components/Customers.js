@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { compressImage, isPdfUrl } from '../imageUtils';
 import Checkout from './Checkout';
+import MoveTenant from './MoveTenant';
 import { printSettlementReceipt, printMoveInReceipt } from '../receipt';
 
 function Customers({ apiUrl, onViewProfile }) {
@@ -18,6 +19,7 @@ function Customers({ apiUrl, onViewProfile }) {
   const [saving, setSaving] = useState(false);       // blocks a second tap while a tenant is being added
   const [history, setHistory] = useState([]);         // recent changes of the open tenant
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [form, setForm] = useState({
     name: '', phone: '', email: '', emergency_contact: '', emergency_name: '',
     aadhaar_number: '', address: '', room_id: '', bed_id: '',
@@ -311,6 +313,11 @@ function Customers({ apiUrl, onViewProfile }) {
         </div>
         )}
 
+        {moveOpen && (
+          <MoveTenant apiUrl={apiUrl} tenantId={selectedCustomer.id} onClose={() => setMoveOpen(false)}
+            onDone={() => { setMoveOpen(false); viewCustomer(selectedCustomer.id); fetchCustomers(); fetchVacantBeds(); fetchRooms(); }} />
+        )}
+
         {/* Recent changes: who changed what, and when */}
         <div className="detail-card">
           <h3 className="section-title">🕘 Recent changes</h3>
@@ -354,6 +361,7 @@ function Customers({ apiUrl, onViewProfile }) {
           {selectedCustomer.status === 'Active' && (
             <>
               <button className="btn btn-secondary" onClick={() => printMoveInReceipt(selectedCustomer)}>🧾 Move-in Receipt</button>
+              <button className="btn btn-secondary" onClick={() => setMoveOpen(true)}>🔁 Move room / bed</button>
               <button className="btn btn-danger" onClick={() => setShowCheckout(true)}>
                 🚪 Check Out
               </button>
